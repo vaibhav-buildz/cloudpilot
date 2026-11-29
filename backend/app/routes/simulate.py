@@ -22,6 +22,7 @@ from fastapi import (
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
+from app.generator_settings import GeneratorSettings
 from app.ratelimit import global_sim_limiter, rate_limiter
 from app.security import verify_api_key
 from app.workload_limits import MAX_CSV_BYTES, MIN_WORKLOAD_SERVICES, MIN_WORKLOAD_STEPS
@@ -47,6 +48,7 @@ class SimulateRequest(BaseModel):
 
     seed: int = Field(default=42, ge=0, description="Random seed for reproducibility")
     mode: ExperimentMode = "cpu-only"
+    generator_settings: GeneratorSettings | None = None
     n_services: int = Field(
         default=8, ge=MIN_WORKLOAD_SERVICES, description="Number of services to simulate"
     )
@@ -192,6 +194,8 @@ async def execute_job(
     simulations = request.app.state.simulations
     services, steps = settings.simulation_caps(mode == MODE)
     encoded = await simulations.run(settings, mode, services, steps, parameters, contents)
+    if parameters.get("preview"):
+        return Response(content=encoded, media_type="application/json")
     duration_ms = round((time.perf_counter() - started) * 1000)
     # Persist an ordinary decoded result for historical compatibility. Reuse the
     # worker's byte representation for the response instead of re-encoding traces.
@@ -272,7 +276,7 @@ async def simulate_workload(
             setting += name.removeprefix("n_").upper()
             raise HTTPException(422, f"Requested {name} ({value}) exceeds {setting} limit ({cap}).")
     return await respond_to_simulation(
-        request, settings, client_id, req.mode, req.model_dump(exclude={"mode"})
+        request, settings, client_id, req.mode, req.model_dump(exclude={"mode"}, exclude_none=True)
     )
 
 
@@ -287,11 +291,16 @@ async def simulate_csv_workload(
         float | None, Form(alias="target_violation", ge=0.005, le=0.05)
     ] = None,
     mode: Annotated[ExperimentMode, Form()] = "cpu-only",
+    preview: Annotated[bool, Form()] = False,
 ) -> Response:
     """Execute an allocation experiment on an uploaded workload CSV."""
     require_extended_enabled(mode, settings, request)
     if form_target_violation is not None:
         target_violation = form_target_violation
+    if preview:
+        return await respond_to_simulation(
+            request, settings, client_id, mode, {"preview": True}, file
+        )
     return await respond_to_simulation(
         request, settings, client_id, mode, {"seed": 42, "target_violation": target_violation}, file
     )

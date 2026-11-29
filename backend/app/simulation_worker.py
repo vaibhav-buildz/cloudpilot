@@ -68,6 +68,8 @@ def execute_workload(job: dict, content: bytes | None, profile: dict | None = No
                     raise InvalidWorkload(
                         f"CSV contains {value} {name}, exceeding the limit of {cap}."
                     )
+            if kwargs.get("preview"):
+                return {"compatible": True, "n_services": services, "n_steps": steps}
             kwargs = {**kwargs, "workload": workload, "n_services": services, "n_steps": steps}
 
         if profile is not None:
@@ -78,6 +80,7 @@ def execute_workload(job: dict, content: bytes | None, profile: dict | None = No
             schedule_seconds = [] if profile is not None else None
             result = run_extended(
                 **kwargs,
+                include_validation_metrics=True,
                 rf_jobs=job["rf_jobs"],
                 fit_seconds=fit_seconds,
                 schedule_seconds=schedule_seconds,
@@ -88,7 +91,12 @@ def execute_workload(job: dict, content: bytes | None, profile: dict | None = No
                 }
                 profile["schedule_ms"] = round(sum(schedule_seconds) * 1000, 1)
         else:
-            result = run_experiment(**kwargs, rf_jobs=job["rf_jobs"], include_diagnostics=True)
+            result = run_experiment(
+                **kwargs,
+                rf_jobs=job["rf_jobs"],
+                include_diagnostics=True,
+                include_validation_metrics=True,
+            )
 
         if profile is not None:
             profile["engine_ms"] = round(result["execution_time_seconds"] * 1000)
