@@ -78,6 +78,23 @@ async def test_persistent_worker_matches_fresh_process_and_isolates_jobs(valid_d
 
 
 @pytest.mark.anyio
+async def test_persistent_csv_preview_keeps_the_worker_ready(valid_dev_settings):
+    settings = valid_dev_settings
+    pool = PersistentSimulationProcesses(settings)
+    pool.start()
+    try:
+        worker = await wait_ready(pool)
+        response = await pool.run(settings, "extended-v1", 3, 482, {"preview": True}, csv_data())
+        assert json.loads(response) == {
+            "mode": "extended-v1",
+            "parameters": {"n_services": 3, "n_steps": 482},
+        }
+        assert pool.ready and pool.worker is worker
+    finally:
+        await pool.aclose()
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("failure", ["timeout", "cancel", "bad-id", "crash", "recycle"])
 async def test_persistent_worker_reaps_before_replacement(valid_dev_settings, monkeypatch, failure):
     settings = valid_dev_settings.model_copy(update={"SIM_WORKER_MAX_JOBS": 1})

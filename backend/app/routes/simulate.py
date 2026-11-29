@@ -19,6 +19,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
@@ -195,7 +196,10 @@ async def execute_job(
     services, steps = settings.simulation_caps(mode == MODE)
     encoded = await simulations.run(settings, mode, services, steps, parameters, contents)
     if parameters.get("preview"):
-        return Response(content=encoded, media_type="application/json")
+        parsed = json.loads(encoded)["parameters"]
+        return JSONResponse(
+            {"compatible": True, "n_services": parsed["n_services"], "n_steps": parsed["n_steps"]}
+        )
     duration_ms = round((time.perf_counter() - started) * 1000)
     # Persist an ordinary decoded result for historical compatibility. Reuse the
     # worker's byte representation for the response instead of re-encoding traces.
