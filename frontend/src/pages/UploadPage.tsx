@@ -6,12 +6,14 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { ExperimentModeField } from "../components/ExperimentModeField";
 import type { ExperimentMode } from "../types/api";
-import { runSimulationCsv } from "../api/client";
+import { runSimulationCsv, validateSimulationCsv } from "../api/client";
 import { NumberField, RunActions } from "../components/ExperimentControls";
 import { SimulationResultView } from "../components/SimulationResultView";
+import { downloadText } from "../components/experimentExport";
+import { MAX_PREVIEW_BYTES, previewDataset, sampleDataset } from "./datasetPreview";
 import {
   MIN_SERVICES,
   MIN_STEPS,
@@ -22,6 +24,7 @@ import {
   useLimits,
 } from "./useExperiment";
 import "./experiments.css";
+import "./analysis.css";
 
 const example = `service_id,timestamp,cpu_demand
 api,2026-01-01T00:00Z,0.42
@@ -36,8 +39,61 @@ export function UploadPage() {
   const [target, setTarget] = useState("0.01");
   const [dragging, setDragging] = useState(false);
   const [fraction, setFraction] = useState<number | null>(null);
+  const [preview, setPreview] = useState<ReturnType<typeof previewDataset> | null>(null);
+  const [previewMessage, setPreviewMessage] = useState("");
+  const [serverPreview, setServerPreview] = useState("");
+  const [validating, setValidating] = useState(false);
+  const validation = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const maxSize = (limits.max_csv_bytes / (1024 * 1024)).toFixed(1);
+
+  useEffect(() => {
+    setPreview(null);
+    setPreviewMessage("");
+    setServerPreview("");
+    setValidating(false);
+    validation.current?.abort();
+    if (!file) return;
+    if (file.size > Math.min(limits.max_csv_bytes, MAX_PREVIEW_BYTES)) {
+      setPreviewMessage("This file exceeds the local preview size limit.");
+      return;
+    }
+    const reader = new FileReader();
+    setPreviewMessage("Reading local CSV preview…");
+    reader.onload = () => {
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(reader.result as ArrayBuffer);
+        setPreview(previewDataset(text, mode, limits));
+        setPreviewMessage("");
+      } catch (err) {
+        setPreviewMessage(err instanceof Error ? err.message : "Could not preview this CSV.");
+      }
+    };
+    reader.onerror = () => setPreviewMessage("Could not read this file.");
+    reader.readAsArrayBuffer(file);
+    return () => {
+      reader.onload = null; reader.onerror = null; reader.abort();
+      validation.current?.abort();
+    };
+  }, [file, mode, limits]);
+
+  async function checkCompatibility() {
+    if (!file || validating || experiment.loading) return;
+    const controller = new AbortController();
+    validation.current = controller;
+    setValidating(true);
+    setServerPreview("Validating with the server…");
+    try {
+      const result = await validateSimulationCsv(file, mode, controller.signal);
+      if (!controller.signal.aborted) {
+        setServerPreview(`Server accepted ${result.n_services} services × ${result.n_steps} steps.`);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) setServerPreview(err instanceof Error ? err.message : "Server validation failed.");
+    } finally {
+      if (!controller.signal.aborted) setValidating(false);
+    }
+  }
 
   function selectFile(files: FileList | null) {
     if (experiment.loading || !files?.length) return;
@@ -61,6 +117,7 @@ export function UploadPage() {
 
   function upload(event: FormEvent) {
     event.preventDefault();
+    if (validating) return;
     if (!file) {
       experiment.setError("Choose a CSV workload file.");
       return;
@@ -80,7 +137,7 @@ export function UploadPage() {
     setFraction(null);
     void experiment.execute((signal) =>
       runSimulationCsv(file, rate, signal, setFraction, mode),
-    );
+    ).finally(() => setFile(null));
   }
 
   const uploadComplete = fraction === 1;
@@ -217,7 +274,7 @@ export function UploadPage() {
               uploadComplete ? "Evaluating workload" : "Uploading workload"
             }
             icon={<Upload size={15} aria-hidden="true" />}
-            disabled={!file}
+            disabled={!file || validating}
           />
         </form>
         <aside className="exp-panel exp-aside" aria-label="CSV requirements">
@@ -254,14 +311,15 @@ export function UploadPage() {
                 five-minute grid for every service.
               </p>
             )}
-            {!extended && (
-              <p>
-                <a href="/sample-workload.csv" download>
-                  Download sample workload CSV
-                </a>{" "}
-                · 4 services, 600 intervals
-              </p>
-            )}
+            <div className="analysis-actions">
+              {(["cpu-only", "extended-v1"] as const).map((sampleMode) => {
+                const allowed = sampleMode !== "extended-v1" || Boolean(limits.extended_max_services && limits.extended_max_steps);
+                return allowed && <button key={sampleMode} type="button" className="btn btn-secondary" onClick={() => {
+                  const contents = sampleDataset(sampleMode, limits);
+                  if (contents) downloadText(`cloudpilot-sample-${sampleMode}`, contents, "csv");
+                }}>Download {sampleMode === "cpu-only" ? "CPU-only" : "extended"} sample CSV</button>;
+              })}
+            </div>
             <ul className="exp-requirements">
               <li>
                 {MIN_SERVICES}–
@@ -297,6 +355,35 @@ export function UploadPage() {
           </div>
         </aside>
       </div>
+      {file && <section className="exp-panel analysis-card" aria-label="Dataset preview">
+        <h2>Dataset preview</h2>
+        <p>{file.name} · {file.size.toLocaleString()} bytes</p>
+        <p className="exp-note">The local preview inspects the file on this device. Server validation uploads it without running models or saving a record.</p>
+        <button type="button" className="btn btn-secondary" disabled={validating || experiment.loading}
+          onClick={() => void checkCompatibility()}>Check server compatibility</button>
+        {serverPreview && <p role="status">{serverPreview}</p>}
+        {previewMessage && <p role="status">{previewMessage}</p>}
+        {preview && <>
+          <p>{preview.services} services · {preview.observations.toLocaleString()} observations{preview.truncated && " inspected"} · {preview.steps} steps in the shortest trace</p>
+          <p>{preview.missing} missing values · {preview.invalid} invalid numeric values · {preview.duplicate} duplicates</p>
+          <p>{preview.timestampStatus}</p>
+          {preview.problems.length
+            ? <ul>{preview.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
+            : <p>Appears compatible with {mode}.</p>}
+          <div className="analysis-grid">
+            {([["CPU (cores)", preview.cpu], ["Memory (GiB)", preview.memory]] as const).filter(([label, stats]) =>
+              label.startsWith("CPU") || stats.count > 0 || extended).map(([label, stats]) => <div key={label}>
+                <h3>{label}</h3>
+                {stats.count ? <p>Min {stats.min.toPrecision(4)} · Mean {stats.mean.toPrecision(4)} · Max {stats.max.toPrecision(4)}</p> : <p>No valid values</p>}
+              </div>)}
+          </div>
+          {preview.columns.length > 0 && <div className="analysis-sample" tabIndex={0} role="region" aria-label="Sample CSV rows">
+            <table><thead><tr>{preview.columns.map((column, index) => <th key={index} scope="col">{column || "(blank)"}</th>)}</tr></thead>
+              <tbody>{preview.sample.map((row, i) => <tr key={i}>{preview.columns.map((_, j) => <td key={j}>{row[j] ?? ""}</td>)}</tr>)}</tbody>
+            </table>
+          </div>}
+        </>}
+      </section>}
       {experiment.result && (
         <SimulationResultView result={experiment.result} source="csv" />
       )}

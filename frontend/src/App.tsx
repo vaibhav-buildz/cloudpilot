@@ -9,6 +9,8 @@ import { SimulatePage } from "./pages/SimulatePage";
 import { UploadPage } from "./pages/UploadPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
+import { SavedAnalysisPage } from "./pages/ComparePage";
+import { SensitivityPage } from "./pages/SensitivityPage";
 
 function RouteFocus() {
   const { pathname } = useLocation();
@@ -39,6 +41,9 @@ export const App: React.FC = () => {
               <Route path="/simulate" element={<SimulatePage />} />
               <Route path="/upload" element={<UploadPage />} />
               <Route path="/history/:id?" element={<HistoryPage />} />
+              <Route path="/compare" element={<SavedAnalysisPage key="compare" />} />
+              <Route path="/efficiency" element={<SavedAnalysisPage key="efficiency" efficiency />} />
+              <Route path="/sensitivity" element={<SensitivityPage />} />
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </main>

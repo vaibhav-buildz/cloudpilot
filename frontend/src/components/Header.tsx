@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   BookOpen,
+  BarChart3,
   FlaskConical,
   GitFork,
   History,
   LayoutGrid,
+  GitCompare,
+  SlidersHorizontal,
   Moon,
   Sun,
   Upload,
@@ -23,6 +26,9 @@ const pages = [
   },
   { to: "/upload", label: "CSV upload", short: "Upload", icon: Upload },
   { to: "/history", label: "History", short: "History", icon: History },
+  { to: "/compare", label: "Compare", short: "Compare", icon: GitCompare },
+  { to: "/efficiency", label: "Efficiency", short: "Efficiency", icon: BarChart3 },
+  { to: "/sensitivity", label: "Sensitivity", short: "Sensitivity", icon: SlidersHorizontal },
 ];
 
 export function Header() {

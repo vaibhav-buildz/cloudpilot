@@ -7,8 +7,10 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { useLocation } from "react-router-dom";
 import { ExperimentModeField } from "../components/ExperimentModeField";
-import type { ExperimentMode } from "../types/api";
+import type { ExperimentMode, GeneratorSettings, SyntheticConfiguration } from "../types/api";
+import { balanced, generatorFields, generatorPresets, validateGenerator } from "./generatorSettings";
 import { runSimulation } from "../api/client";
 import { NumberField, RunActions } from "../components/ExperimentControls";
 import { SimulationResultView } from "../components/SimulationResultView";
@@ -26,11 +28,14 @@ import "./experiments.css";
 export function SimulatePage() {
   const { limits, usingFallback } = useLimits();
   const experiment = useExperiment();
-  const [mode, setMode] = useState<ExperimentMode>("cpu-only");
-  const [services, setServices] = useState("20");
-  const [steps, setSteps] = useState("600");
-  const [seed, setSeed] = useState("42");
-  const [target, setTarget] = useState("0.01");
+  const initial = (useLocation().state as { configuration?: SyntheticConfiguration } | null)?.configuration;
+  const [mode, setMode] = useState<ExperimentMode>(initial?.mode ?? "cpu-only");
+  const [services, setServices] = useState(String(initial?.n_services ?? 20));
+  const [steps, setSteps] = useState(String(initial?.n_steps ?? 600));
+  const [seed, setSeed] = useState(String(initial?.seed ?? 42));
+  const [target, setTarget] = useState(String(initial?.target_violation ?? 0.01));
+  const [custom, setCustom] = useState(Boolean(initial?.generator_settings));
+  const [generator, setGenerator] = useState<GeneratorSettings>(initial?.generator_settings ?? balanced);
   const [invalidField, setInvalidField] = useState("");
 
   const maxServices =
@@ -46,6 +51,7 @@ export function SimulatePage() {
     seed: Number(seed),
     target_violation: Number(target),
     ...(mode === "extended-v1" ? { mode } : {}),
+    ...(custom ? { generator_settings: generator } : {}),
   };
   const presets =
     mode === "extended-v1"
@@ -57,6 +63,15 @@ export function SimulatePage() {
 
   function run(event: FormEvent) {
     event.preventDefault();
+    if (mode === "extended-v1" && (!limits.extended_max_services || !limits.extended_max_steps)) {
+      experiment.setError("Extended workload limits are unavailable on this host.");
+      return;
+    }
+    const invalidGenerator = custom ? validateGenerator(generator) : undefined;
+    if (invalidGenerator) {
+      experiment.setError(`Check the range for ${invalidGenerator}.`);
+      return;
+    }
     const checks = [
       {
         id: "n-services",
@@ -181,6 +196,38 @@ export function SimulatePage() {
                 },
               )}
             </div>
+            <label>
+              <input type="checkbox" checked={custom} onChange={(e) => setCustom(e.target.checked)} />{" "}
+              Use custom workload generator
+            </label>
+            {custom && (
+              <section aria-label="Custom workload generator">
+                <p className="exp-note">Custom-v1 exploratory workload. The seed and settings are saved with the experiment.</p>
+                <label className="exp-field">
+                  <span>Generator preset</span>
+                  <select defaultValue="" onChange={(e) => {
+                    if (!e.target.value) return;
+                    setGenerator({ ...balanced, ...generatorPresets[e.target.value] });
+                    setServices(String(Math.min(payload.n_services || MIN_SERVICES, maxServices)));
+                    setSteps(String(Math.min(payload.n_steps || MIN_STEPS, maxSteps)));
+                  }}>
+                    <option value="">Choose a preset</option>
+                    {Object.keys(generatorPresets).filter((name) =>
+                      mode === "extended-v1" || name !== "Memory-intensive workload",
+                    ).map((name) => <option key={name}>{name}</option>)}
+                  </select>
+                </label>
+                <div className="exp-fields">
+                  {generatorFields.filter(([key]) => mode === "extended-v1" || key !== "memory_pressure").map(([key, label, min, max, step]) => (
+                    <NumberField key={key} id={`generator-${key}`} label={label}
+                      hint={`${min} to ${max}`} min={min} max={max} step={step}
+                      value={Number.isFinite(generator[key]) ? String(generator[key]) : ""}
+                      onChange={(value) => setGenerator({ ...generator, [key]: value === "" ? NaN : Number(value) })}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
             <div className="exp-fields">
               <NumberField
                 id="n-services"

@@ -5,7 +5,7 @@ import type {
   SimulationResponse,
 } from "../types/api";
 
-function csvCell(value: string | number | boolean | null | undefined) {
+export function csvCell(value: string | number | boolean | null | undefined) {
   if (value == null) return "";
   if (typeof value !== "string") return String(value);
   const safe = /^[\s\uFEFF]*[=+\-@\t\r\n]/u.test(value) ? "'" + value : value;
@@ -176,17 +176,21 @@ export function downloadExperiment(
       : result.mode === "extended-v1"
         ? extendedMetricsCsv(result)
         : metricsCsv(result);
+  downloadText(
+    "cloudpilot-" + (result.run_id ?? result.mode ?? "experiment"),
+    output,
+    format,
+  );
+}
+
+export function downloadText(name: string, output: string, format: "csv" | "json") {
   const blob = new Blob([output], {
     type: format === "json" ? "application/json" : "text/csv;charset=utf-8",
   });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download =
-    "cloudpilot-" +
-    (result.run_id ?? result.mode ?? "experiment") +
-    "." +
-    format;
+  anchor.download = name + "." + format;
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
