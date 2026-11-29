@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, getLimits } from "../api/client";
+import { ApiError, getLimits, RunDeliveryError } from "../api/client";
 import type { ExperimentResult, LimitsResponse } from "../types/api";
+import { useSimulationRecovery } from "./useSimulationRecovery";
 
 export const MIN_SERVICES = 3;
 export const MIN_STEPS = 482;
@@ -37,7 +38,8 @@ export function useLimits() {
   return { limits, usingFallback };
 }
 
-export function useExperiment() {
+export function useExperiment(workflow: "simulation" | "csv" = "simulation") {
+  const recovery = useSimulationRecovery(workflow);
   const controller = useRef<AbortController | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -61,9 +63,9 @@ export function useExperiment() {
   }, [startedAt]);
 
   async function execute(
-    request: (signal: AbortSignal) => Promise<ExperimentResult>,
+    request: (signal: AbortSignal, key: string) => Promise<ExperimentResult>,
   ) {
-    if (controller.current) return;
+    if (controller.current || recovery.pending) return;
     const active = new AbortController();
     controller.current = active;
     setError("");
@@ -71,13 +73,18 @@ export function useExperiment() {
     setElapsed(0);
     setStartedAt(performance.now());
     try {
-      const response = await request(active.signal);
-      if (controller.current === active) setResult(response);
+      const response = await request(active.signal, recovery.begin());
+      if (controller.current === active) {
+        if (response.saved !== false) recovery.reset();
+        setResult(response);
+      }
     } catch (reason) {
       if (controller.current !== active) return;
-      if (reason instanceof ApiError && reason.status === 499) {
-        setError("Request cancelled. Check History if the run finished before cancellation.");
+      if (reason instanceof RunDeliveryError) {
+        if (reason.runId) recovery.markSaved(reason.runId);
+        setError(reason.message);
       } else if (reason instanceof ApiError) {
+        recovery.reset();
         const retryHint = reason.retryAfter
           ? ` Retry after ${reason.retryAfter} seconds.`
           : "";
@@ -86,7 +93,7 @@ export function useExperiment() {
             (reason.message.includes("Try again in") ? "" : retryHint),
         );
       } else {
-        setError("The experiment response could not be read. Try again.");
+        setError("The experiment response could not be confirmed.");
       }
     } finally {
       if (controller.current === active) {
@@ -104,5 +111,6 @@ export function useExperiment() {
     error,
     setError,
     result,
+    recovery,
   };
 }

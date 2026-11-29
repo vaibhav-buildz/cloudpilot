@@ -29,6 +29,7 @@ class RunRepository(Protocol):
         result: dict[str, Any] | None = None,
         error: str | None = None,
         duration_ms: int | None = None,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
         """Save a simulation run record and return the created record."""
         ...
@@ -57,6 +58,8 @@ class RunRepository(Protocol):
     ) -> bool:
         """Delete a run by ID scoped to client_id. Returns True if deleted."""
         ...
+
+    async def get_run_summary(self, client_id: str, run_id: str) -> dict[str, Any] | None: ...
 
     async def prune(
         self,
@@ -87,8 +90,13 @@ class InMemoryRunRepository:
         result: dict[str, Any] | None = None,
         error: str | None = None,
         duration_ms: int | None = None,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
-        run_id = str(uuid.uuid4())
+        run_id = run_id or str(uuid.uuid4())
+        if existing := self._runs.get(run_id):
+            if existing["client_id"] != client_id:
+                raise RuntimeError("Run identity collision")
+            return existing
         created_at = datetime.now(UTC).isoformat()
         record = {
             "id": run_id,
@@ -134,6 +142,10 @@ class InMemoryRunRepository:
             del self._runs[run_id]
             return True
         return False
+
+    async def get_run_summary(self, client_id: str, run_id: str) -> dict[str, Any] | None:
+        row = await self.get_run(client_id, run_id)
+        return {column: row[column] for column in RUN_SUMMARY.split(",")} if row else None
 
     async def prune(
         self,
@@ -231,8 +243,9 @@ class SupabaseRunRepository:
         result: dict[str, Any] | None = None,
         error: str | None = None,
         duration_ms: int | None = None,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
-        run_id = str(uuid.uuid4())
+        run_id = run_id or str(uuid.uuid4())
         payload = {
             "id": run_id,
             "client_id": client_id,
@@ -305,10 +318,20 @@ class SupabaseRunRepository:
         client_id: str,
         run_id: str,
     ) -> dict[str, Any] | None:
+        return await self._get_run(client_id, run_id)
+
+    async def get_run_summary(self, client_id: str, run_id: str) -> dict[str, Any] | None:
+        return await self._get_run(client_id, run_id, RUN_SUMMARY)
+
+    async def _get_run(
+        self, client_id: str, run_id: str, select: str | None = None
+    ) -> dict[str, Any] | None:
         query_params = {
             "client_id": f"eq.{client_id}",
             "id": f"eq.{run_id}",
         }
+        if select:
+            query_params["select"] = select
         resp = await self._request_with_retry(
             "GET",
             "/simulation_runs",

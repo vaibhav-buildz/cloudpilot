@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { getRun, runSimulation } from "../api/client";
+import { getRun, RunDeliveryError, runSimulation } from "../api/client";
+import { SimulationRecovery } from "../components/SimulationRecovery";
 import type { SavedRun } from "../types/api";
 import { ResultsComparison, SavedExperimentPicker } from "./ComparePage";
 import { syntheticConfiguration, validateGenerator } from "./generatorSettings";
 import { sensitivityConfigurations, type Axis } from "./sensitivitySettings";
 import { MIN_SERVICES, MIN_STEPS, useLimits } from "./useExperiment";
+import { useSimulationRecovery } from "./useSimulationRecovery";
 
 const axes: Record<Axis, string> = {
   target_violation: "Target violation rate",
@@ -18,6 +20,7 @@ const defaults: Record<Axis, string> = {
 
 export function SensitivityPage() {
   const { limits } = useLimits();
+  const recovery = useSimulationRecovery("sensitivity");
   const [ids, setIds] = useState(["", "", ""]);
   const [baseline, setBaseline] = useState([""]);
   const [axis, setAxis] = useState<Axis>("target_violation");
@@ -49,7 +52,7 @@ export function SensitivityPage() {
   }, [ids]);
 
   async function run() {
-    if (running.current || !baseline[0]) return;
+    if (running.current || !baseline[0] || recovery.pending) return;
     const controller = new AbortController();
     running.current = controller;
     setBusy(true);
@@ -74,7 +77,7 @@ export function SensitivityPage() {
         controller.signal.throwIfAborted();
         if (job.generator_settings && validateGenerator(job.generator_settings)) throw new Error("Invalid generator configuration.");
         setProgress(`Running ${completed + 1} of ${jobs.length}…`);
-        const result = await runSimulation(job, controller.signal);
+        const result = await runSimulation(job, controller.signal, recovery.begin());
         if (!mounted.current) return;
         const run: SavedRun = {
           id: result.saved && result.run_id ? result.run_id : `unsaved-${completed + 1}`,
@@ -83,12 +86,24 @@ export function SensitivityPage() {
         };
         setResults((current) => [...current, run]);
         completed++;
+        if (result.saved === false) {
+          setFeedback(`Stopped after ${completed} completed. Saving the last result could not be confirmed.`);
+          return;
+        }
+        recovery.reset();
       }
       setFeedback(`Completed ${completed} of ${jobs.length} configurations.`);
     } catch (err) {
-      if (mounted.current) setFeedback(controller.signal.aborted
-        ? `Cancelled after ${completed} completed. Check History if the active run finished before cancellation.`
-        : `Stopped after ${completed} completed. ${err instanceof Error ? err.message : "The request failed."}`);
+      if (mounted.current) {
+        if (err instanceof RunDeliveryError) {
+          if (err.runId) recovery.markSaved(err.runId);
+        } else {
+          recovery.reset();
+        }
+        setFeedback(controller.signal.aborted
+          ? `Cancelled after ${completed} completed. Check History if the active run finished before cancellation.`
+          : `Stopped after ${completed} completed. ${err instanceof Error ? err.message : "The request failed."}`);
+      }
     } finally {
       running.current = null;
       if (mounted.current) { setBusy(false); setProgress(""); }
@@ -117,10 +132,11 @@ export function SensitivityPage() {
         </div>
       </fieldset>
       <div className="analysis-actions">
-        <button className="btn btn-primary" disabled={busy || !baseline[0]} onClick={() => void run()}>Run sweep</button>
+        <button className="btn btn-primary" disabled={busy || !baseline[0] || Boolean(recovery.pending)} onClick={() => void run()}>Run sweep</button>
         {busy && <button className="btn btn-secondary" onClick={() => running.current?.abort()}>Cancel sweep</button>}
       </div>
       <p role="status">{progress || feedback}</p>
+      {!busy && <SimulationRecovery recovery={recovery} onPrepare={() => setFeedback("")} />}
       <a href="https://github.com/vaibhav-buildz/cloudpilot/blob/main/docs/phase3.md">Offline sensitivity workflow</a>
     </section>
     {results.length > 0 && <ResultsComparison runs={results} exploratory />}

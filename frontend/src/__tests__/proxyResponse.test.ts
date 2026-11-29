@@ -88,4 +88,24 @@ describe("proxy response delivery", () => {
     expect((await post(`Bearer ${apiKey}`, "https://other.example")).status).toBe(403);
     expect(forwarded).toEqual([undefined, undefined, "1", undefined]);
   });
+
+  it("establishes a visitor before forwarding a keyed submission and limits header forwarding", async () => {
+    const forwarded: Array<[string | string[] | undefined, string | string[] | undefined]> = [];
+    const proxy = await startProxy((req, res) => {
+      forwarded.push([req.headers["idempotency-key"], req.headers["x-cloudpilot-response"]]);
+      res.end("{}");
+    });
+    const key = "00000000-0000-4000-8000-000000000001";
+    const headers = { "Content-Type": "application/json", "Idempotency-Key": key, "X-CloudPilot-Response": "receipt" };
+    const initial = await fetch(proxy + "/api/simulate", { method: "POST", headers, body: "{}" });
+    expect(initial.status).toBe(428);
+    expect(forwarded).toEqual([]);
+    const cookie = initial.headers.get("set-cookie")!.split(";")[0];
+    expect(cookie).toMatch(/^cp_vid=/);
+    const accepted = await fetch(proxy + "/api/simulate", { method: "POST", headers: { ...headers, cookie }, body: "{}" });
+    expect(accepted.status).toBe(200);
+    expect((await fetch(proxy + "/api/runs/recovery/" + key, { headers })).status).toBe(200);
+    expect((await fetch(proxy + "/api/runs/recovery/invalid")).status).toBe(404);
+    expect(forwarded).toEqual([[key, "receipt"], [undefined, undefined]]);
+  });
 });
