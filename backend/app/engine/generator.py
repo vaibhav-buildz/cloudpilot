@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from app.generator_settings import GeneratorSettings
+
 # Simulation timing constants
 STEP_MINUTES = 5
 STEPS_PER_HOUR = 60 // STEP_MINUTES  # 12
@@ -42,7 +44,9 @@ class WorkloadData:
     is_hard: np.ndarray  # Boolean mask of length n_services
 
 
-def generate_workload(seed: int, n_services: int, n_steps: int) -> WorkloadData:
+def generate_workload(
+    seed: int, n_services: int, n_steps: int, settings: GeneratorSettings | None = None
+) -> WorkloadData:
     """Generate a multi-service synthetic CPU workload with realistic components.
 
     Components:
@@ -61,8 +65,13 @@ def generate_workload(seed: int, n_services: int, n_steps: int) -> WorkloadData:
     group_ids = [groups[i % len(groups)] for i in range(n_services)]
 
     # Determine which services are in the challenging/hard partition
-    n_hard = int(np.ceil(n_services * HARD_SERVICE_FRACTION))
-    hard_indices = set(rng.choice(n_services, size=n_hard, replace=False))
+    hard_fraction = settings.hard_service_fraction if settings else HARD_SERVICE_FRACTION
+    n_hard = int(np.ceil(n_services * hard_fraction))
+    hard_indices = set(
+        rng.permutation(n_services)[:n_hard]
+        if settings
+        else rng.choice(n_services, size=n_hard, replace=False)
+    )
     is_hard = np.array([i in hard_indices for i in range(n_services)], dtype=bool)
 
     base_cpus = rng.uniform(BASE_CPU_MIN, BASE_CPU_MAX, size=n_services)
@@ -73,20 +82,34 @@ def generate_workload(seed: int, n_services: int, n_steps: int) -> WorkloadData:
     weekly_phase = 2.0 * np.pi * t_axis / STEPS_PER_WEEK
 
     for i in range(n_services):
+        # Hold unrelated random draws fixed across custom sensitivity settings.
+        noise_rng = (
+            np.random.default_rng(np.random.SeedSequence([seed, i, 31])) if settings else rng
+        )
+        burst_rng = (
+            np.random.default_rng(np.random.SeedSequence([seed, i, 32])) if settings else rng
+        )
         base = base_cpus[i]
+        if settings:
+            base *= settings.intensity
         hard = is_hard[i]
 
         # Diurnal and weekly cyclic patterns
-        daily_amp = rng.uniform(0.20, 0.40) * base
-        weekly_amp = rng.uniform(0.10, 0.25) * base
-        phase_shift = rng.uniform(0, 2.0 * np.pi)
+        daily_amp = noise_rng.uniform(0.20, 0.40) * base
+        weekly_amp = noise_rng.uniform(0.10, 0.25) * base
+        phase_shift = noise_rng.uniform(0, 2.0 * np.pi)
+        if settings:
+            daily_amp *= settings.daily_seasonality
+            weekly_amp *= settings.weekly_seasonality
 
         seasonality = daily_amp * np.sin(daily_phase + phase_shift) + weekly_amp * np.sin(
             weekly_phase
         )
 
         # Slow trend (-10% to +15% over the entire timeline)
-        trend_slope = rng.uniform(-0.10, 0.15) * base / max(1, n_steps)
+        trend_slope = noise_rng.uniform(-0.10, 0.15) * base / max(1, n_steps)
+        if settings:
+            trend_slope = settings.trend * base / max(1, n_steps - 1)
         trend = trend_slope * t_axis
 
         # Base series
@@ -94,26 +117,34 @@ def generate_workload(seed: int, n_services: int, n_steps: int) -> WorkloadData:
 
         # Noise component
         sigma = (NOISE_SIGMA_HARD if hard else NOISE_SIGMA_STANDARD) * base
-        noise = rng.normal(0.0, sigma, size=n_steps)
+        if settings:
+            sigma *= settings.variability
+        noise = noise_rng.normal(0.0, sigma, size=n_steps)
         series += noise
 
         # Abrupt regime shifts (level change) for hard services
         if hard and n_steps > 100:
-            n_shifts = rng.integers(1, 4)
-            change_points = np.sort(rng.choice(np.arange(50, n_steps - 50), size=n_shifts))
+            n_shifts = noise_rng.integers(1, 4)
+            change_points = np.sort(noise_rng.choice(np.arange(50, n_steps - 50), size=n_shifts))
             multiplier = 1.0
             for cp in change_points:
-                multiplier *= rng.uniform(0.65, 1.50)
+                multiplier *= noise_rng.uniform(0.65, 1.50)
                 series[cp:] += (multiplier - 1.0) * base * 0.5
 
         # Spikes / bursts
         burst_prob = BURST_PROB_HARD if hard else BURST_PROB_STANDARD
-        burst_mask = rng.random(n_steps) < burst_prob
+        if settings:
+            burst_prob = min(1.0, settings.burst_probability * (4 if hard else 1))
+        burst_mask = burst_rng.random(n_steps) < burst_prob
         burst_indices = np.where(burst_mask)[0]
 
         for b_idx in burst_indices:
-            duration = rng.integers(BURST_DURATION_MIN, BURST_DURATION_MAX + 1)
-            magnitude = rng.uniform(BURST_MAGNITUDE_MIN, BURST_MAGNITUDE_MAX) * base
+            if settings:
+                duration = settings.burst_duration
+                magnitude = settings.burst_magnitude * base
+            else:
+                duration = burst_rng.integers(BURST_DURATION_MIN, BURST_DURATION_MAX + 1)
+                magnitude = burst_rng.uniform(BURST_MAGNITUDE_MIN, BURST_MAGNITUDE_MAX) * base
             end_idx = min(n_steps, b_idx + duration)
             series[b_idx:end_idx] += magnitude
 

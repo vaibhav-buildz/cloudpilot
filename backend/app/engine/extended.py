@@ -18,6 +18,7 @@ from app.engine.features import MIN_HISTORY_REQUIRED, MIN_WORKLOAD_SERVICES, MIN
 from app.engine.generator import generate_workload
 from app.engine.runner import _check_deadline, run_split_pipeline
 from app.engine.task_scheduler import INTERVAL_SECONDS, Task, run_service, task_metrics
+from app.generator_settings import GeneratorSettings
 from app.workload_limits import EXTENDED_MAX_SERVICES as MAX_SERVICES
 from app.workload_limits import EXTENDED_MAX_STEPS as MAX_STEPS
 
@@ -219,6 +220,7 @@ def evaluate_resources(
     rf_jobs: int = -1,
     fit_seconds: dict[str, float] | None = None,
     schedule_seconds: list[float] | None = None,
+    include_validation_metrics: bool = False,
 ) -> dict:
     validation_cpu = {}
     test_cpu = {}
@@ -238,6 +240,7 @@ def evaluate_resources(
         include_service_metrics=False,
         rf_jobs=rf_jobs,
         fit_seconds=fit_seconds,
+        include_validation_metrics=include_validation_metrics,
     )
     cpu_result = run_split_pipeline(
         cpu, causal_reference(cpu), **common, observe_allocations=collect_cpu
@@ -312,13 +315,20 @@ def run_extended(
     rf_jobs: int = -1,
     fit_seconds: dict[str, float] | None = None,
     schedule_seconds: list[float] | None = None,
+    generator_settings: dict | None = None,
+    include_validation_metrics: bool = False,
 ) -> dict:
     started = time.time()
     deadline = started + timeout_seconds
     if workload is None:
         check_size(n_services, n_steps)
-        cpu = generate_workload(seed, n_services, n_steps).demand
+        settings = (
+            GeneratorSettings.model_validate(generator_settings) if generator_settings else None
+        )
+        cpu = generate_workload(seed, n_services, n_steps, settings).demand
         memory = synthetic_memory(cpu, seed)
+        if settings:
+            memory *= settings.memory_pressure
     else:
         cpu, memory = workload
         if cpu.ndim != 2 or cpu.shape != memory.shape:
@@ -368,6 +378,7 @@ def run_extended(
             rf_jobs,
             fit_seconds,
             schedule_seconds,
+            include_validation_metrics,
         )
         for key, split in splits.items()
     }
@@ -380,6 +391,11 @@ def run_extended(
             "n_services": n_services,
             "n_steps": n_steps,
             "target_violation": target_violation,
+            **(
+                {"generator_settings": generator_settings, "generator_version": "custom-v1"}
+                if generator_settings is not None
+                else {}
+            ),
         },
         **results,
     }

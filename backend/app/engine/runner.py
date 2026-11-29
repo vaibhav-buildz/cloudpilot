@@ -28,6 +28,7 @@ from app.engine.features import (
 from app.engine.generator import WorkloadData, generate_workload
 from app.engine.margins import SelectedMargin, apply_margin, select_margin
 from app.engine.models import fit_model, get_model_instances
+from app.generator_settings import GeneratorSettings
 
 
 def _check_deadline(deadline: float, stage_name: str) -> None:
@@ -55,6 +56,7 @@ def run_split_pipeline(
     rf_jobs: int = -1,
     include_service_metrics: bool = True,
     fit_seconds: dict[str, float] | None = None,
+    include_validation_metrics: bool = False,
 ) -> dict[str, Any]:
     """Execute feature generation, training, validation margin tuning, and test evaluation.
 
@@ -187,6 +189,7 @@ def run_split_pipeline(
         pred_val = model.predict(X_val)
         if observe_allocations is not None:
             pred_val = np.maximum(pred_val, 0.0)
+        if observe_allocations is not None or include_validation_metrics:
             model_val_preds[name] = pred_val
         allow_zero = name == "GBR_q95"
         val_margins[name] = select_margin(
@@ -249,11 +252,12 @@ def run_split_pipeline(
             alloc = apply_margin(
                 allocation_input, margin.margin_type, margin.margin_value, static_test_flat
             )
-            if observe_allocations is not None:
+            if observe_allocations is not None or include_validation_metrics:
                 val_preds = model_val_preds[name] if name in models else baseline_val_preds[name]
                 val_alloc = apply_margin(
                     val_preds, margin.margin_type, margin.margin_value, static_val_flat
                 )
+            if observe_allocations is not None:
                 observe_allocations(name, y_val > val_alloc, y_test > alloc, alloc)
         else:
             alloc = preds
@@ -281,6 +285,13 @@ def run_split_pipeline(
             "margin_type": margin.margin_type if margin else None,
             "margin_value": margin.margin_value if margin else None,
         }
+        if include_validation_metrics and margin is not None:
+            test_results[name]["validation"] = {
+                "violation_rate": float(np.mean(y_val > val_alloc)),
+                "savings": float(1.0 - val_alloc.sum() / static_val_flat.sum())
+                if static_val_flat.sum() > 0
+                else 0.0,
+            }
         if include_service_metrics:
             test_results[name].update(
                 per_service_sum_a=metrics.per_service_sum_a,
@@ -312,13 +323,18 @@ def run_experiment(
     n_estimators_override: int | None = None,
     include_diagnostics: bool = False,
     rf_jobs: int = -1,
+    generator_settings: dict | None = None,
+    include_validation_metrics: bool = False,
 ) -> dict[str, Any]:
     """Execute complete CloudPilot benchmark across TIME and SERVICE splits."""
     start_time = time.time()
     deadline = start_time + timeout_seconds
 
     if workload is None:
-        workload = generate_workload(seed=seed, n_services=n_services, n_steps=n_steps)
+        settings = (
+            GeneratorSettings.model_validate(generator_settings) if generator_settings else None
+        )
+        workload = generate_workload(seed, n_services, n_steps, settings)
 
     demand = workload.demand
     static_requests = workload.static_requests
@@ -357,6 +373,7 @@ def run_experiment(
         deadline=deadline,
         n_estimators_override=n_estimators_override,
         include_diagnostics=include_diagnostics,
+        include_validation_metrics=include_validation_metrics,
         rf_jobs=rf_jobs,
     )
 
@@ -408,6 +425,7 @@ def run_experiment(
         deadline=deadline,
         n_estimators_override=n_estimators_override,
         include_diagnostics=include_diagnostics,
+        include_validation_metrics=include_validation_metrics,
         rf_jobs=rf_jobs,
     )
 
@@ -458,6 +476,11 @@ def run_experiment(
             "n_services": total_services,
             "n_steps": total_steps,
             "target_violation": target_violation,
+            **(
+                {"generator_settings": generator_settings, "generator_version": "custom-v1"}
+                if generator_settings is not None
+                else {}
+            ),
         },
         "time_split": {
             **time_split_res,

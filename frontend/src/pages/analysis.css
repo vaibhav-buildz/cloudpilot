@@ -1,0 +1,24 @@
+.analysis-page { display: grid; gap: 1rem; min-width: 0; }
+.analysis-card { padding: 1rem; min-width: 0; overflow-wrap: anywhere; }
+.analysis-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .75rem; }
+.analysis-grid label { display: grid; gap: .35rem; min-width: 0; }
+.analysis-grid select, .analysis-grid input, .exp-field select {
+  width: 100%;
+  min-width: 0;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--strong-border);
+  border-radius: .4rem;
+  padding: .45rem .55rem;
+  font: inherit;
+}
+.analysis-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-block: .75rem; }
+.analysis-chart { margin: 1rem 0; display: grid; gap: .5rem; }
+.analysis-chart figcaption { font-weight: 600; }
+.analysis-chart meter { display: block; width: 100%; max-width: 32rem; }
+.analysis-metric { padding-block: .6rem; border-bottom: 1px solid var(--border, currentColor); }
+.analysis-metric h3, .analysis-metric dl, .analysis-metric dd { margin: 0; }
+.analysis-metric dt { font-size: .825rem; }
+.analysis-sample { max-width: 100%; overflow: auto; }
+.analysis-sample th, .analysis-sample td { padding: .3rem .6rem; text-align: start; }
+.history-compare-choice { display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .85rem .6rem; }

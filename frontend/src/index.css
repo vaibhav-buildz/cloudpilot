@@ -417,7 +417,8 @@ svg.lucide {
     font-size: 0.76rem;
   }
   .workspace-nav {
-    justify-content: space-between;
+    flex-wrap: wrap;
+    justify-content: flex-start;
     gap: 0.35rem;
   }
   .workspace-link {

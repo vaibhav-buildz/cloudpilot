@@ -9,6 +9,7 @@ export interface LimitsResponse {
 }
 
 export interface MethodMetrics {
+  validation?: { violation_rate: number; savings: number };
   mae?: number | null;
   mse?: number | null;
   rmse?: number | null;
@@ -75,6 +76,8 @@ export interface SimulationResponse {
     n_services: number;
     n_steps: number;
     target_violation: number;
+    generator_settings?: GeneratorSettings;
+    generator_version?: "custom-v1";
   };
   time_split: SplitComparison & { h1: HypothesisVerdict };
   service_split: SplitComparison & { h2: HypothesisVerdict };
@@ -88,6 +91,28 @@ export interface SimulationResponse {
 }
 
 export type ExperimentMode = "cpu-only" | "extended-v1";
+
+export interface GeneratorSettings {
+  intensity: number;
+  daily_seasonality: number;
+  weekly_seasonality: number;
+  burst_probability: number;
+  burst_magnitude: number;
+  burst_duration: number;
+  variability: number;
+  trend: number;
+  hard_service_fraction: number;
+  memory_pressure: number;
+}
+
+export interface SyntheticConfiguration {
+  n_services: number;
+  n_steps: number;
+  seed: number;
+  target_violation: number;
+  mode?: ExperimentMode;
+  generator_settings?: GeneratorSettings;
+}
 
 export interface TaskMetrics {
   offered: number;
@@ -164,6 +189,8 @@ export interface SavedRun {
     target_violation?: number;
     seed?: number;
     mode?: ExperimentMode;
+    generator_settings?: GeneratorSettings;
+    generator_version?: "custom-v1";
   };
   status: "ok" | "error";
   result: ExperimentResult | null;

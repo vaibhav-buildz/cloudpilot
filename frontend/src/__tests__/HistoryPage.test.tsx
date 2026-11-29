@@ -77,6 +77,26 @@ describe("HistoryPage", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("filters metadata and offers rerun only for a supported synthetic configuration", async () => {
+    const first = sampleRun(1);
+    const second = { ...sampleRun(2), source: "csv" as const };
+    const fetch = vi.fn(async (path: string) => response(path.includes("?") ? [first, second] :
+      path.endsWith(first.id) ? { ...first, result: savedEvaluation("cpu-only") } :
+        { ...second, result: savedEvaluation("cpu-only") }));
+    vi.stubGlobal("fetch", fetch);
+    renderHistory();
+    await screen.findByRole("button", { name: `Expand run ${first.id}` });
+    fireEvent.change(screen.getByLabelText("Source"), { target: { value: "csv" } });
+    expect(screen.queryByRole("button", { name: `Expand run ${first.id}` })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: `Expand run ${second.id}` }));
+    expect(await screen.findByText(/requires the original dataset/i)).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Re-run configuration" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Source"), { target: { value: "simulated" } });
+    fireEvent.click(screen.getByRole("button", { name: `Expand run ${first.id}` }));
+    expect(await screen.findByRole("link", { name: "Re-run configuration" })).toHaveAttribute("href", "/simulate");
+  });
+
   it("renders the visitor's empty history and a link to start an experiment", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response([])));
     renderHistory();

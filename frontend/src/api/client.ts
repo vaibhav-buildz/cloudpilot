@@ -3,6 +3,7 @@ import {
   SavedRun,
   ExperimentMode,
   ExperimentResult,
+  SyntheticConfiguration,
 } from "../types/api";
 
 export class ApiError extends Error {
@@ -95,13 +96,7 @@ export async function getLimits(): Promise<LimitsResponse> {
 }
 
 export async function runSimulation(
-  payload: {
-    n_services: number;
-    n_steps: number;
-    seed: number;
-    target_violation: number;
-    mode?: ExperimentMode;
-  },
+  payload: SyntheticConfiguration,
   signal?: AbortSignal,
 ): Promise<ExperimentResult> {
   try {
@@ -175,6 +170,15 @@ export function runSimulationCsv(
     if (mode === "extended-v1") formData.append("mode", mode);
     request.send(formData);
   });
+}
+
+export async function validateSimulationCsv(file: File, mode: ExperimentMode, signal: AbortSignal) {
+  const body = new FormData();
+  body.append("file", file);
+  body.append("mode", mode);
+  body.append("preview", "true");
+  const response = await fetch("/api/simulate/csv", { method: "POST", body, signal });
+  return handleResponse<{ compatible: true; n_services: number; n_steps: number }>(response);
 }
 
 export async function getRuns(

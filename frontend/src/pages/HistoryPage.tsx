@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ReactNode } from "react";
 import {
   Link,
@@ -25,7 +25,9 @@ import { ApiError, deleteRun, getRun, getRuns } from "../api/client";
 import { SimulationResultView } from "../components/SimulationResultView";
 import { DisclaimerBanner } from "../components/DisclaimerBanner";
 import type { SavedRun } from "../types/api";
+import { syntheticConfiguration } from "./generatorSettings";
 import "./history.css";
+import "./analysis.css";
 
 const PAGE_SIZE = 10;
 
@@ -50,11 +52,17 @@ function RunRow({
   details,
   onToggle,
   onDelete,
+  onCompare,
+  selected = false,
+  selectionFull = false,
 }: {
   run: SavedRun;
   details?: ReactNode;
   onToggle: () => void;
   onDelete: (run: SavedRun) => void;
+  onCompare?: () => void;
+  selected?: boolean;
+  selectionFull?: boolean;
 }) {
   const expanded = details != null;
   const { n_services, n_steps, target_violation, seed, mode } = run.params;
@@ -154,6 +162,10 @@ function RunRow({
           <Trash2 size={15} aria-hidden="true" />
         </button>
       </div>
+      {onCompare && run.status === "ok" && <label className="history-compare-choice">
+        <input type="checkbox" checked={selected} onChange={onCompare} disabled={!selected && selectionFull} />
+        Compare {run.id.slice(0, 8)}
+      </label>}
       {expanded && (
         <section
           className="history-details"
@@ -312,10 +324,27 @@ function RunDetailStatus({
 }
 
 function RunEvaluation({ run }: { run: SavedRun }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const config = syntheticConfiguration(run);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(config ?? { source: run.source, ...run.params }, null, 2));
+      setCopyStatus("Configuration copied.");
+    } catch {
+      setCopyStatus("Clipboard unavailable.");
+    }
+  }
   if (run.result && run.status === "ok") {
-    return (
+    return <>
+      <div className="analysis-actions">
+        <button type="button" className="btn btn-secondary" onClick={() => void copy()}>Copy configuration</button>
+        {config && <Link className="btn btn-secondary" to="/simulate" state={{ configuration: config }}>Re-run configuration</Link>}
+        <Link className="btn btn-secondary" to={`/efficiency?run=${run.id}`}>Inspect resource efficiency</Link>
+        {copyStatus && <span role="status">{copyStatus}</span>}
+      </div>
+      {run.source === "csv" && <p className="exp-note">Re-running a CSV experiment requires the original dataset.</p>}
       <SimulationResultView result={run.result} source={run.source} persisted />
-    );
+    </>;
   }
   return (
     <p className="history-detail-message">
@@ -365,7 +394,11 @@ function LinkedRun({
   );
 }
 
-function RunHistory({ page }: { page: number }) {
+function RunHistory({ page, selected, setSelected }: {
+  page: number;
+  selected: string[];
+  setSelected: Dispatch<SetStateAction<string[]>>;
+}) {
   const { id } = useParams();
   const navigate = useNavigate();
   const [records, setRecords] = useState<SavedRun[] | null>(null);
@@ -373,6 +406,11 @@ function RunHistory({ page }: { page: number }) {
   const [revision, setRevision] = useState(0);
   const [deleting, setDeleting] = useState<SavedRun | null>(null);
   const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
+  const [source, setSource] = useState("");
+  const [mode, setMode] = useState("");
+  const [status, setStatus] = useState("");
+  const [sort, setSort] = useState("newest");
   const listHeading = useRef<HTMLHeadingElement>(null);
   const offset = (page - 1) * PAGE_SIZE;
 
@@ -393,7 +431,19 @@ function RunHistory({ page }: { page: number }) {
     };
   }, [offset, revision]);
 
-  const visible = records?.slice(0, PAGE_SIZE) ?? [];
+  const pageRecords = records?.slice(0, PAGE_SIZE) ?? [];
+  const needle = query.trim().toLowerCase();
+  const visible = pageRecords.filter((run) => {
+    const runMode = run.params.mode ?? "cpu-only";
+    return (!source || run.source === source) && (!mode || runMode === mode) &&
+      (!status || run.status === status) &&
+      (!needle || [run.id, run.source, runMode, run.params.seed, run.params.generator_version]
+        .some((value) => String(value ?? "").toLowerCase().includes(needle)));
+  }).sort((left, right) => {
+    if (sort === "duration") return (right.duration_ms ?? -1) - (left.duration_ms ?? -1);
+    if (sort === "oldest") return left.created_at.localeCompare(right.created_at);
+    return right.created_at.localeCompare(left.created_at);
+  });
   const hasNext = (records?.length ?? 0) > PAGE_SIZE;
   const showLinked =
     id &&
@@ -404,7 +454,8 @@ function RunHistory({ page }: { page: number }) {
     if (!deleting) return;
     setDeleting(null);
     setNotice(`Deleted run ${deleting.id.slice(0, 8)}.`);
-    if (page > 1 && visible.length === 1 && visible[0].id === deleting.id) {
+    setSelected((current) => current.filter((id) => id !== deleting.id));
+    if (page > 1 && pageRecords.length === 1 && pageRecords[0].id === deleting.id) {
       navigate(historyPath(page - 1), { replace: true });
     } else {
       if (id === deleting.id) navigate(historyPath(page), { replace: true });
@@ -452,6 +503,29 @@ function RunHistory({ page }: { page: number }) {
             <LockKeyhole size={13} aria-hidden="true" /> Visitor session
           </span>
         </div>
+        {pageRecords.length > 0 && <div className="analysis-card">
+          <p className="exp-note">Search, filters, and sorting apply to the current page.</p>
+          <div className="analysis-grid">
+            <label>Search runs<input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Run ID, mode, or seed" /></label>
+            <label>Source<select value={source} onChange={(e) => setSource(e.target.value)}>
+              <option value="">All sources</option><option value="simulated">Synthetic</option><option value="csv">CSV</option>
+            </select></label>
+            <label>Experiment mode<select value={mode} onChange={(e) => setMode(e.target.value)}>
+              <option value="">All modes</option><option value="cpu-only">CPU-only</option><option value="extended-v1">Extended-v1</option>
+            </select></label>
+            <label>Status<select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="">All statuses</option><option value="ok">Completed</option><option value="error">Failed</option>
+            </select></label>
+            <label>Sort<select value={sort} onChange={(e) => setSort(e.target.value)}>
+              <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="duration">Longest duration</option>
+            </select></label>
+          </div>
+          {selected.length > 0 && <div className="analysis-actions">
+            <span>{selected.length} selected</span>
+            {selected.length >= 2 && <Link className="btn btn-primary" to={`/compare?${new URLSearchParams(selected.map((id) => ["run", id]))}`}>Compare selected</Link>}
+            <button className="btn btn-secondary" onClick={() => setSelected([])}>Clear selection</button>
+          </div>}
+        </div>}
         {listError ? (
           <div className="history-state">
             <CircleAlert size={24} aria-hidden="true" />
@@ -475,12 +549,12 @@ function RunHistory({ page }: { page: number }) {
               <History size={24} aria-hidden="true" />
             </span>
             <h3>
-              {page === 1
+              {pageRecords.length ? "No runs match these filters" : page === 1
                 ? "No simulation runs saved yet"
                 : "No runs on this page"}
             </h3>
             <p>
-              {page === 1
+              {pageRecords.length ? "Change the search or filters to see more runs." : page === 1
                 ? "Run a simulation or upload a workload to see its results here."
                 : "Return to the first page to see your latest runs."}
             </p>
@@ -506,6 +580,10 @@ function RunHistory({ page }: { page: number }) {
                   run={run}
                   details={id === run.id ? <InlineRunDetails id={run.id} /> : undefined}
                   onDelete={setDeleting}
+                  selected={selected.includes(run.id)}
+                  selectionFull={selected.length >= 3}
+                  onCompare={() => setSelected((current) => current.includes(run.id)
+                    ? current.filter((id) => id !== run.id) : [...current, run.id].slice(0, 3))}
                   onToggle={() =>
                     navigate(
                       historyPath(page, id === run.id ? undefined : run.id),
@@ -516,10 +594,10 @@ function RunHistory({ page }: { page: number }) {
             </ul>
           </>
         )}
-        {visible.length > 0 && (
+        {pageRecords.length > 0 && (
           <nav className="history-pagination" aria-label="History pagination">
             <span>
-              Showing {offset + 1}–{offset + visible.length}
+              Showing {offset + 1}–{offset + pageRecords.length}
             </span>
             <div>
               <button
@@ -562,6 +640,7 @@ function RunHistory({ page }: { page: number }) {
 
 export function HistoryPage() {
   const [search] = useSearchParams();
+  const [selected, setSelected] = useState<string[]>([]);
   const requested = Number(search.get("page"));
   const page =
     Number.isSafeInteger(requested) &&
@@ -569,5 +648,5 @@ export function HistoryPage() {
     Number.isSafeInteger(requested * PAGE_SIZE)
       ? requested
       : 1;
-  return <RunHistory key={page} page={page} />;
+  return <RunHistory key={page} page={page} selected={selected} setSelected={setSelected} />;
 }
