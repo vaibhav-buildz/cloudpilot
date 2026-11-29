@@ -87,4 +87,58 @@ describe("SimulatePage", () => {
     fireEvent.click(submitBtn);
     expect(screen.getByText(/Steps count must be between 482 and/i)).toBeInTheDocument();
   });
+
+  it("uses advertised extended limits for the defaults, preset, and request", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "/api/limits") {
+        return {
+          ok: true,
+          json: async () => ({
+            max_services: 20,
+            max_steps: 1000,
+            max_csv_bytes: 5242880,
+            timeout_seconds: 42,
+            history_limit: 50,
+            extended_max_services: 3,
+            extended_max_steps: 482,
+          }),
+        };
+      }
+      throw new Error("Stop after recording the submitted request");
+    });
+    global.fetch = fetchMock;
+
+    render(<BrowserRouter><SimulatePage /></BrowserRouter>);
+    await screen.findByRole("option", { name: /extended CPU/i });
+    expect(screen.getByText(/Hosted extended-v1 limit: 3 services × 482 steps/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: /run extended workloads offline/i }))
+      .toHaveAttribute("href", expect.stringContaining("extended_protocol.md"));
+
+    fireEvent.change(screen.getByRole("combobox", { name: /experiment mode/i }), {
+      target: { value: "extended-v1" },
+    });
+    const services = screen.getByLabelText(/number of services/i);
+    const steps = screen.getByLabelText(/time steps/i);
+    expect(services).toHaveValue(3);
+    expect(steps).toHaveValue(482);
+
+    const submit = screen.getByRole("button", { name: /^run simulation$/i });
+    fireEvent.change(steps, { target: { value: "600" } });
+    fireEvent.click(submit);
+    expect(screen.getByText(/Steps count must be between 482 and 482/i)).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Hosted.*3 services.*482 steps/i }));
+    expect(steps).toHaveValue(482);
+    fireEvent.click(submit);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/simulate",
+      expect.objectContaining({
+        body: JSON.stringify({
+          n_services: 3, n_steps: 482, seed: 42, target_violation: 0.01, mode: "extended-v1",
+        }),
+      }),
+    ));
+    await screen.findByRole("alert");
+  });
 });

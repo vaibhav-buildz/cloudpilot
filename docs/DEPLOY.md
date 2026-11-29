@@ -82,7 +82,13 @@ All 6 checks (`health`, `ready`, `auth_required`, `proxy_simulate_and_readback`,
 
 ## Persistent Worker Rollout
 
-- Render defaults to `SIM_WORKER_MODE=per-request`. Set it to `persistent` to preload one isolated worker. Keep both `WEB_CONCURRENCY` and `SIM_MAX_CONCURRENT` at `1`. The worker is recycled after `SIM_WORKER_MAX_JOBS` completed replies (default `25`) or when Linux worker RSS reaches `SIM_WORKER_RECYCLE_RSS_MIB` (default `256`).
+- The Render Blueprint sets `SIM_WORKER_MODE=persistent`, with `WEB_CONCURRENCY=1` and `SIM_MAX_CONCURRENT=1`. The worker is recycled after `SIM_WORKER_MAX_JOBS` completed replies (default `25`) or when Linux worker RSS reaches `SIM_WORKER_RECYCLE_RSS_MIB` (default `256`). Set `SIM_WORKER_MODE=per-request` to roll back worker reuse.
 - `/health` checks API liveness. `/ready` also requires the persistent worker to have finished preloading and the database to respond. Simulations return 503 during worker replacement. Render logs include preload time, per-job timing, sampled API and worker RSS, and container memory when available.
 - For an extended canary, keep `ENABLE_PRODUCTION_EXTENDED_SIMULATION=false` and set `ENABLE_PRODUCTION_EXTENDED_CANARY=true` on Render. Send requests directly to Render with the existing API key and `X-CloudPilot-Extended-Canary: 1`. The Vercel proxy strips the canary header and public limits remain disabled.
 - To end the canary, set `ENABLE_PRODUCTION_EXTENDED_CANARY=false` and redeploy Render. To revert worker reuse, also set `SIM_WORKER_MODE=per-request`. Keep `ENABLE_PRODUCTION_EXTENDED_SIMULATION=false` until hosted acceptance passes. Verify `/ready`, check that public `/api/limits` has null extended caps, and run the CPU-only smoke and CSV checks.
+
+## Conservative extended rollout
+
+When enabled, hosted extended-v1 accepts three services and 482 consecutive five-minute intervals. Larger experiments use the [offline extended protocol](extended_protocol.md). The Blueprint sets the caps and keeps both extended flags off. For public rollout, set `ENABLE_PRODUCTION_EXTENDED_SIMULATION=true` in the Render environment after the reviewed code deploys. A Blueprint sync can restore the safe default.
+
+With `BACKEND_URL` and `FRONTEND_URL` set, run `python scripts/smoke_extended.py`. It runs three equal-seed synthetic cases and one aligned CSV through Vercel, uses the advertised caps up to the fixture size, and checks results, readback, visitor isolation, and at least 20% worker deadline headroom. If acceptance fails, set `ENABLE_PRODUCTION_EXTENDED_SIMULATION=false`, redeploy, and verify that `/api/limits` no longer advertises extended caps.
