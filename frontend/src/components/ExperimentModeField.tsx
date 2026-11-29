@@ -1,4 +1,4 @@
-﻿import type { ExperimentMode, LimitsResponse } from "../types/api";
+import type { ExperimentMode, LimitsResponse } from "../types/api";
 
 export function ExperimentModeField({
   mode,
@@ -30,14 +30,14 @@ export function ExperimentModeField({
           </option>
         )}
       </select>
-      {!enabled && (
-        <small>
-          Extended execution is offline.{" "}
-          <a href="https://github.com/vaibhav-buildz/cloudpilot/blob/main/docs/extended_protocol.md">
-            Extended protocol
-          </a>
-        </small>
-      )}
+      <small>
+        {enabled
+          ? `Hosted extended-v1 limit: ${limits.extended_max_services} services × ${limits.extended_max_steps?.toLocaleString()} steps. `
+          : "This host offers CPU-only execution. "}
+        <a href="https://github.com/vaibhav-buildz/cloudpilot/blob/main/docs/extended_protocol.md">
+          Run extended workloads offline
+        </a>
+      </small>
     </label>
   );
 }

@@ -47,10 +47,13 @@ export function SimulatePage() {
     target_violation: Number(target),
     ...(mode === "extended-v1" ? { mode } : {}),
   };
-  const presets = [
-    { name: "Small", services: 5, steps: 600, icon: Layers2 },
-    { name: "Medium", services: 20, steps: 864, icon: Layers3 },
-  ];
+  const presets =
+    mode === "extended-v1"
+      ? [{ name: "Hosted", services: maxServices, steps: maxSteps, icon: Layers2 }]
+      : [
+          { name: "Small", services: 5, steps: 600, icon: Layers2 },
+          { name: "Medium", services: 20, steps: 864, icon: Layers3 },
+        ];
 
   function run(event: FormEvent) {
     event.preventDefault();
@@ -140,7 +143,7 @@ export function SimulatePage() {
             />
             <h3>Workload preset</h3>
             <div className="exp-presets">
-              {(mode === "extended-v1" ? presets.slice(0, 1) : presets).map(
+              {presets.map(
                 ({ name, services: size, steps: length, icon: Icon }) => {
                   const cappedServices = Math.min(size, maxServices);
                   const cappedSteps = Math.min(length, maxSteps);

@@ -8,14 +8,15 @@ import math
 import uuid
 from pathlib import Path
 from time import perf_counter
+from urllib.parse import urlsplit
 
 import httpx
 
 from smoke_test import _require_env
 
 MODE = "extended-v1"
-WORKLOAD = {"mode": MODE, "n_services": 4, "n_steps": 600, "seed": 42}
 SAMPLE = Path(__file__).resolve().parents[1] / "frontend/public/sample-workload.csv"
+SAMPLE_SERVICES, SAMPLE_STEPS = 4, 600
 
 
 class SmokeFailure(Exception):
@@ -38,10 +39,10 @@ def nonnegative(value: float) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
-def check_result(result: dict) -> None:
+def check_result(result: dict, workload: dict) -> None:
     require(result["mode"] == MODE, "unexpected result mode")
     for key in ("n_services", "n_steps"):
-        require(result["parameters"][key] == WORKLOAD[key], f"unexpected {key}")
+        require(result["parameters"][key] == workload[key], f"unexpected {key}")
     require(nonnegative(result["execution_time_seconds"]), "invalid engine time")
     for split_name in ("time_split", "service_split"):
         split = result[split_name]
@@ -105,17 +106,28 @@ def check_result(result: dict) -> None:
         )
 
 
-def extended_csv() -> bytes:
-    """Use the repository's aligned CPU sample with deterministic synthetic memory."""
+def extended_csv(services: int, steps: int) -> bytes:
+    """Crop the aligned CPU fixture and add deterministic memory demand."""
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(("service_id", "timestamp", "cpu_demand", "memory_demand_gib"))
+    counts: dict[str, int] = {}
     with SAMPLE.open(newline="", encoding="utf-8-sig") as source:
         for row in csv.DictReader(source):
+            service = row["service_id"]
+            if service not in counts and len(counts) == services:
+                continue
+            index = counts.get(service, 0)
+            if index == steps:
+                continue
+            require(int(row["timestamp"]) == index, "sample CSV grid is not aligned")
             cpu = row["cpu_demand"]
-            writer.writerow(
-                (row["service_id"], row["timestamp"], cpu, 0.2 + 0.5 * float(cpu))
-            )
+            writer.writerow((service, index, cpu, 0.2 + 0.5 * float(cpu)))
+            counts[service] = index + 1
+    require(
+        len(counts) == services and set(counts.values()) == {steps},
+        "sample CSV is too small",
+    )
     return output.getvalue().encode()
 
 
@@ -125,9 +137,14 @@ def main() -> int:
     step = "backend warm-up"
     run_paths: list[str] = []
     failed = False
+    cookies = httpx.Cookies()
+    cookies.set("cp_vid", str(uuid.uuid4()), domain=urlsplit(origin).hostname)
     with (
         httpx.Client(
-            base_url=origin, timeout=90.0, headers={"Origin": origin}
+            base_url=origin,
+            timeout=90.0,
+            headers={"Origin": origin, "Connection": "close"},
+            cookies=cookies,
         ) as client,
         httpx.Client(base_url=origin, timeout=90.0) as other,
     ):
@@ -138,17 +155,29 @@ def main() -> int:
             limits_response = client.get("/api/limits")
             expect_status(limits_response, 200)
             limits = limits_response.json()
-            require(
-                (
-                    limits["extended_max_services"],
-                    limits["extended_max_steps"],
-                    limits["timeout_seconds"],
-                )
-                == (4, 600, 42),
-                "expected 4 services, 600 steps and a 42-second deadline",
+            services, steps = (
+                limits["extended_max_services"],
+                limits["extended_max_steps"],
             )
+            require(
+                type(services) is int and services > 0,
+                "extended service limit unavailable",
+            )
+            require(type(steps) is int and steps > 0, "extended step limit unavailable")
+            require(
+                limits["timeout_seconds"] == 42, "expected a 42-second worker deadline"
+            )
+            workload = {
+                "mode": MODE,
+                "n_services": min(services, SAMPLE_SERVICES),
+                "n_steps": min(steps, SAMPLE_STEPS),
+                "seed": 42,
+            }
+            worker_budget_ms = limits["timeout_seconds"] * 800
             print(
-                "PASS warm-up and extended limits (4 services, 600 steps, 42 s)",
+                f"PASS warm-up; advertised {services} services × {steps} steps; "
+                f"testing {workload['n_services']} × {workload['n_steps']} "
+                f"with worker budget {worker_budget_ms} ms",
                 flush=True,
             )
 
@@ -159,6 +188,7 @@ def main() -> int:
                     files={"file": ("extended-sample.csv", content, "text/csv")},
                 )
 
+            first_synthetic: dict | None = None
             for label, source in (
                 ("synthetic 1", "simulated"),
                 ("synthetic 2", "simulated"),
@@ -166,16 +196,29 @@ def main() -> int:
                 ("extended CSV", "csv"),
             ):
                 step = label
-                contents = extended_csv() if source == "csv" else None
+                if source == "csv":
+                    contents = extended_csv(workload["n_services"], workload["n_steps"])
+                    url = "/api/simulate/csv"
+                    arguments = {
+                        "data": {"mode": MODE},
+                        "files": {
+                            "file": ("extended-sample.csv", contents, "text/csv")
+                        },
+                    }
+                else:
+                    url = "/api/simulate"
+                    arguments = {"json": workload}
                 started = perf_counter()
-                response = (
-                    client.post("/api/simulate", json=WORKLOAD)
-                    if contents is None
-                    else upload(contents)
-                )
+                with client.stream("POST", url, **arguments) as response:
+                    headers_latency = perf_counter() - started
+                    print(
+                        f"MEASURE {label} headers {headers_latency:.3f} s", flush=True
+                    )
+                    response.read()
                 latency = perf_counter() - started
                 print(
                     f"MEASURE {label} HTTP {response.status_code}, {latency:.3f} s API, "
+                    f"{latency - headers_latency:.3f} s body, "
                     f"{len(response.content)} decoded response bytes",
                     flush=True,
                 )
@@ -185,7 +228,20 @@ def main() -> int:
                 run_id = str(uuid.UUID(result["run_id"]))
                 path = f"/api/runs/{run_id}"
                 run_paths.append(path)
-                check_result(result)
+                check_result(result, workload)
+                scientific = {
+                    key: value
+                    for key, value in result.items()
+                    if key not in {"saved", "run_id", "execution_time_seconds"}
+                }
+                if source == "simulated":
+                    if first_synthetic is None:
+                        first_synthetic = scientific
+                    else:
+                        require(
+                            scientific == first_synthetic,
+                            "synthetic repetitions differ",
+                        )
                 read_started = perf_counter()
                 saved = client.get(path)
                 read_latency = perf_counter() - read_started
@@ -207,6 +263,10 @@ def main() -> int:
                 require(
                     nonnegative(record["duration_ms"]),
                     "invalid recorded worker duration",
+                )
+                require(
+                    record["duration_ms"] <= worker_budget_ms,
+                    f"worker took {record['duration_ms']} ms, below 20% deadline headroom",
                 )
                 print(
                     f"PASS {label} metrics and readback ({result['execution_time_seconds']:.3f} s "
@@ -231,11 +291,11 @@ def main() -> int:
             print("PASS history and visitor isolation", flush=True)
 
             for key, limit, setting in (
-                ("n_services", 4, "SIM_EXTENDED_MAX_SERVICES"),
-                ("n_steps", 600, "SIM_EXTENDED_MAX_STEPS"),
+                ("n_services", services, "SIM_EXTENDED_MAX_SERVICES"),
+                ("n_steps", steps, "SIM_EXTENDED_MAX_STEPS"),
             ):
                 step = setting
-                excess = client.post("/api/simulate", json={**WORKLOAD, key: limit + 1})
+                excess = client.post("/api/simulate", json={**workload, key: limit + 1})
                 expect_status(excess, 422)
                 require(
                     setting in excess.json()["detail"], "unexpected workload rejection"
