@@ -69,7 +69,10 @@ def execute_workload(job: dict, content: bytes | None, profile: dict | None = No
                         f"CSV contains {value} {name}, exceeding the limit of {cap}."
                     )
             if kwargs.get("preview"):
-                return {"compatible": True, "n_services": services, "n_steps": steps}
+                return {
+                    "mode": job["mode"],
+                    "parameters": {"n_services": services, "n_steps": steps},
+                }
             kwargs = {**kwargs, "workload": workload, "n_services": services, "n_steps": steps}
 
         if profile is not None:
