@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "http";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
   isPathSafe,
   isRouteAllowed,
@@ -10,6 +11,38 @@ import {
   verifySameOrigin,
   MAX_BODY_BYTES,
 } from "./_proxyHelper.js";
+
+// Worker results are capped at 4 MB before response metadata and saved-run wrappers.
+const MAX_RESPONSE_BYTES = 4_500_000;
+const REQUEST_ID = /^[a-f0-9]{32}$/;
+
+async function readUpstreamBody(response: Response): Promise<Buffer> {
+  if (!response.body) return Buffer.alloc(0);
+
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, bytes);
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) {
+        throw new Error("Upstream response exceeds proxy limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function matchesServerKey(header: string | string[] | undefined, key: string): boolean {
+  if (typeof header !== "string") return false;
+  const provided = Buffer.from(header);
+  const expected = Buffer.from(key);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
 
 async function readBodyBuffer(
   req: IncomingMessage
@@ -152,6 +185,12 @@ export default async function handler(
 
   // Forwarding headers
   const forwardHeaders = sanitizeForwardHeaders(req.headers, apiKey, visitorId);
+  const isSimulation =
+    method === "POST" && (pathname === "/api/simulate" || pathname === "/api/simulate/csv");
+  if (isSimulation && matchesServerKey(req.headers.authorization, `Bearer ${apiKey}`)) {
+    // The backend's private canary flag still controls access. Never forward the opt-in credential.
+    forwardHeaders["X-CloudPilot-Extended-Canary"] = "1";
+  }
 
   // Read request body for POST
   let bodyBuffer: Buffer | undefined;
@@ -176,12 +215,31 @@ export default async function handler(
   }
 
   const upstreamTarget = `${backendBaseUrl}${pathname}${queryValidation.sanitizedQuery || ""}`;
+  const clientId = req.headers["x-request-id"];
+  const requestId = typeof clientId === "string" && REQUEST_ID.test(clientId)
+    ? clientId
+    : randomUUID().replaceAll("-", "");
+  forwardHeaders["X-Request-ID"] = requestId;
+  res.setHeader("X-Request-ID", requestId);
 
   // Upstream dispatch with 55s timeout
+  const started = performance.now();
+  const elapsed = () => Math.round(performance.now() - started);
+  const report = (stage: string, details: Record<string, string | number | boolean | null> = {}) => {
+    if (isSimulation) {
+      console.info(JSON.stringify({ event: "proxy_response", requestId, stage, elapsedMs: elapsed(), ...details }));
+    }
+  };
   const controller = new AbortController();
-  const disconnect = () => controller.abort();
-  res.once("close", disconnect);
-  if (res.destroyed) disconnect();
+  res.once("finish", () => {
+    const bytes = res.getHeader("Content-Length");
+    report("finish", { status: res.statusCode, declaredBytes: typeof bytes === "number" ? bytes : null });
+  });
+  res.once("close", () => {
+    report("close", { finished: res.writableFinished });
+    if (!res.writableFinished) controller.abort();
+  });
+  if (res.destroyed) controller.abort();
   const timeoutTimer = setTimeout(() => {
     controller.abort();
   }, 55000);
@@ -193,7 +251,25 @@ export default async function handler(
       body: bodyBuffer,
       signal: controller.signal,
     });
+    const headerMs = elapsed();
+    const encoding = upstreamRes.headers.get("content-encoding")?.toLowerCase() ?? "identity";
+    const transfer = upstreamRes.headers.get("transfer-encoding")?.toLowerCase() ?? "none";
+    const declaredLength = upstreamRes.headers.get("content-length");
+    report("upstream_headers", {
+      status: upstreamRes.status,
+      encoding: ["identity", "gzip", "br", "deflate", "zstd"].includes(encoding) ? encoding : "other",
+      transfer: ["none", "chunked"].includes(transfer) ? transfer : "other",
+      declaredBytes: declaredLength && /^\d{1,12}$/.test(declaredLength) ? Number(declaredLength) : null,
+    });
+    const responseBody = await readUpstreamBody(upstreamRes);
+    const bodyMs = elapsed() - headerMs;
+    report("upstream_body", { decodedBytes: responseBody.length, bodyMs });
+    if (res.destroyed) return;
+
     res.statusCode = upstreamRes.status;
+    if (isSimulation) {
+      res.setHeader("Server-Timing", `upstream_headers;dur=${headerMs}, upstream_body;dur=${bodyMs}`);
+    }
     const contentType = upstreamRes.headers.get("content-type");
     if (contentType) {
       res.setHeader("Content-Type", contentType);
@@ -203,11 +279,17 @@ export default async function handler(
       res.setHeader("Retry-After", retryAfter);
     }
 
-    const resArrayBuffer = await upstreamRes.arrayBuffer();
-    res.end(Buffer.from(resArrayBuffer));
+    // Fetch decompresses upstream bodies. Frame the decoded bytes sent by this hop.
+    if (upstreamRes.body !== null) {
+      res.setHeader("Content-Length", responseBody.length);
+    }
+    res.end(responseBody);
   } catch (err: unknown) {
     if (res.destroyed) return;
-    if (err instanceof Error && err.name === "AbortError") {
+    const timedOut = controller.signal.aborted;
+    controller.abort();
+    report("upstream_failure", { timedOut });
+    if (timedOut || (err instanceof Error && err.name === "AbortError")) {
       res.statusCode = 504;
       res.setHeader("Content-Type", "application/json");
       res.end(
@@ -225,6 +307,5 @@ export default async function handler(
     );
   } finally {
     clearTimeout(timeoutTimer);
-    res.off("close", disconnect);
   }
 }

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -21,10 +23,15 @@ def test_security_headers_present_on_response(client: TestClient):
 
 def test_request_id_propagates(client: TestClient):
     """If client supplies X-Request-ID, the response echoes it."""
-    custom_id = "custom-req-id-12345"
+    custom_id = "a" * 32
     response = client.get("/health", headers={"X-Request-ID": custom_id})
     assert response.status_code == 200
     assert response.headers.get("X-Request-ID") == custom_id
+
+
+def test_unsafe_request_id_is_replaced(client: TestClient):
+    response = client.get("/health", headers={"X-Request-ID": "invalid client value"})
+    assert re.fullmatch(r"[a-f0-9]{32}", response.headers["X-Request-ID"])
 
 
 def test_payload_size_limit_rejects_large_bodies():
