@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import io
 import math
+import re
 import uuid
 from pathlib import Path
 from time import perf_counter
@@ -132,13 +134,33 @@ def extended_csv(services: int, steps: int) -> bytes:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--private-canary",
+        nargs=2,
+        type=int,
+        metavar=("SERVICES", "STEPS"),
+        help="Use the operator canary with explicit hosted caps and compare direct Render first.",
+    )
+    canary_caps = parser.parse_args().private_canary
     backend = _require_env("BACKEND_URL").rstrip("/")
     origin = _require_env("FRONTEND_URL").rstrip("/")
     step = "backend warm-up"
     run_paths: list[str] = []
     failed = False
+    visitor_id = str(uuid.uuid4())
     cookies = httpx.Cookies()
-    cookies.set("cp_vid", str(uuid.uuid4()), domain=urlsplit(origin).hostname)
+    cookies.set("cp_vid", visitor_id, domain=urlsplit(origin).hostname)
+    proxy_headers = {}
+    direct_headers = {}
+    if canary_caps:
+        api_key = _require_env("CLOUDPILOT_API_KEY")
+        proxy_headers = {"Authorization": f"Bearer {api_key}"}
+        direct_headers = {
+            "X-API-Key": api_key,
+            "X-Visitor-Id": visitor_id,
+            "X-CloudPilot-Extended-Canary": "1",
+        }
     with (
         httpx.Client(
             base_url=origin,
@@ -155,10 +177,13 @@ def main() -> int:
             limits_response = client.get("/api/limits")
             expect_status(limits_response, 200)
             limits = limits_response.json()
-            services, steps = (
-                limits["extended_max_services"],
-                limits["extended_max_steps"],
-            )
+            advertised = (limits["extended_max_services"], limits["extended_max_steps"])
+            if canary_caps:
+                require(
+                    advertised == (None, None),
+                    "public extended limits must remain hidden",
+                )
+            services, steps = canary_caps or advertised
             require(
                 type(services) is int and services > 0,
                 "extended service limit unavailable",
@@ -173,9 +198,20 @@ def main() -> int:
                 "n_steps": min(steps, SAMPLE_STEPS),
                 "seed": 42,
             }
+            if canary_caps:
+                step = "private canary isolation"
+                expect_status(
+                    client.post(
+                        "/api/simulate",
+                        headers={"X-CloudPilot-Extended-Canary": "1"},
+                        json=workload,
+                    ),
+                    403,
+                )
             worker_budget_ms = limits["timeout_seconds"] * 800
             print(
-                f"PASS warm-up; advertised {services} services × {steps} steps; "
+                f"PASS warm-up; {'private' if canary_caps else 'advertised'} caps "
+                f"{services} services × {steps} steps; "
                 f"testing {workload['n_services']} × {workload['n_steps']} "
                 f"with worker budget {worker_budget_ms} ms",
                 flush=True,
@@ -184,17 +220,21 @@ def main() -> int:
             def upload(content: bytes) -> httpx.Response:
                 return client.post(
                     "/api/simulate/csv",
+                    headers=proxy_headers,
                     data={"mode": MODE},
                     files={"file": ("extended-sample.csv", content, "text/csv")},
                 )
 
             first_synthetic: dict | None = None
-            for label, source in (
+            jobs = [
                 ("synthetic 1", "simulated"),
                 ("synthetic 2", "simulated"),
                 ("synthetic 3", "simulated"),
                 ("extended CSV", "csv"),
-            ):
+            ]
+            if canary_caps:
+                jobs.insert(0, ("direct Render synthetic", "simulated"))
+            for label, source in jobs:
                 step = label
                 if source == "csv":
                     contents = extended_csv(workload["n_services"], workload["n_steps"])
@@ -208,11 +248,33 @@ def main() -> int:
                 else:
                     url = "/api/simulate"
                     arguments = {"json": workload}
+                request_id = uuid.uuid4().hex
+                headers = {"X-Request-ID": request_id, **proxy_headers}
+                if label == "direct Render synthetic":
+                    url = backend + url
+                    headers = {"X-Request-ID": request_id, **direct_headers}
                 started = perf_counter()
-                with client.stream("POST", url, **arguments) as response:
+                with client.stream(
+                    "POST", url, headers=headers, **arguments
+                ) as response:
                     headers_latency = perf_counter() - started
+                    framing = []
+                    for name, pattern in (
+                        ("content-length", r"\d{1,12}"),
+                        ("content-encoding", r"identity|gzip|br|deflate|zstd"),
+                        ("transfer-encoding", r"chunked"),
+                        (
+                            "server-timing",
+                            r"upstream_headers;dur=\d+, upstream_body;dur=\d+",
+                        ),
+                    ):
+                        value = response.headers.get(name, "")
+                        if re.fullmatch(pattern, value):
+                            framing.append(f"{name}={value}")
                     print(
-                        f"MEASURE {label} headers {headers_latency:.3f} s", flush=True
+                        f"MEASURE {label} id {request_id} HTTP {response.status_code} "
+                        f"headers {headers_latency:.3f} s, {' '.join(framing)}",
+                        flush=True,
                     )
                     response.read()
                 latency = perf_counter() - started
@@ -280,7 +342,7 @@ def main() -> int:
             require(
                 {path.rsplit("/", 1)[-1] for path in run_paths}
                 == {row["id"] for row in history.json()},
-                "test visitor history does not contain exactly the four smoke runs",
+                "test visitor history does not match the smoke runs",
             )
             expect_status(other.get(run_paths[-1]), 404)
             other_history = other.get("/api/runs")
@@ -295,7 +357,11 @@ def main() -> int:
                 ("n_steps", steps, "SIM_EXTENDED_MAX_STEPS"),
             ):
                 step = setting
-                excess = client.post("/api/simulate", json={**workload, key: limit + 1})
+                excess = client.post(
+                    "/api/simulate",
+                    headers=proxy_headers,
+                    json={**workload, key: limit + 1},
+                )
                 expect_status(excess, 422)
                 require(
                     setting in excess.json()["detail"], "unexpected workload rejection"

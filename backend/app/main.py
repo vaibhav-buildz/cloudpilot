@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -11,6 +12,8 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import Settings, get_settings
 from app.db.repository import get_repository
@@ -25,6 +28,55 @@ from app.simulation_persistent import PersistentSimulationProcesses
 from app.simulation_process import SimulationProcesses
 
 logger = logging.getLogger("cloudpilot")
+REQUEST_ID = re.compile(r"[a-f0-9]{32}")
+
+
+class SimulationResponseTelemetry:
+    """Observe the final ASGI send without wrapping the body or reading disconnects."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or scope["path"] not in {"/api/simulate", "/api/simulate/csv"}
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        started = time.perf_counter()
+        request_id = None
+        status_code = None
+        declared_bytes = None
+        sent_bytes = 0
+
+        async def send_and_measure(message: Message) -> None:
+            nonlocal request_id, status_code, declared_bytes, sent_bytes
+            if message["type"] == "http.response.start":
+                headers = Headers(raw=message["headers"])
+                request_id = headers.get("X-Request-ID")
+                status_code = message["status"]
+                length = headers.get("Content-Length")
+                if length is not None:
+                    declared_bytes = int(length)
+            await send(message)
+            if message["type"] == "http.response.body":
+                sent_bytes += len(message.get("body", b""))
+                if not message.get("more_body", False):
+                    logger.info(
+                        "Simulation response ASGI send complete (%d bytes, declared %s)",
+                        sent_bytes,
+                        declared_bytes,
+                        extra={
+                            "request_id": request_id,
+                            "status_code": status_code,
+                            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                        },
+                    )
+
+        await self.app(scope, receive, send_and_measure)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -89,7 +141,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         start_time = time.perf_counter()
 
         # Request ID handling
-        request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        request_id = request.headers.get("X-Request-ID", "")
+        if not REQUEST_ID.fullmatch(request_id):
+            request_id = uuid.uuid4().hex
 
         # Enforce maximum request body size (1 MB default limit, bypassed for 5 MB CSV multipart)
         content_length = request.headers.get("content-length")
@@ -150,6 +204,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
         return response
+
+    app.add_middleware(SimulationResponseTelemetry)
 
     # Public routes
     app.include_router(health_router)
