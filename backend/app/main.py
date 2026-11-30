@@ -131,7 +131,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=app_settings.allowed_origins_list,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-API-Key", "Authorization", "X-Request-ID"],
+        allow_headers=[
+            "Content-Type",
+            "X-API-Key",
+            "Authorization",
+            "X-Request-ID",
+            "Idempotency-Key",
+            "X-CloudPilot-Response",
+        ],
         expose_headers=["Retry-After"],
     )
 

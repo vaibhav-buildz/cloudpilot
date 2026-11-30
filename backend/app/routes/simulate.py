@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.generator_settings import GeneratorSettings
+from app.operation_id import operation_run_id
 from app.ratelimit import global_sim_limiter, rate_limiter
 from app.security import verify_api_key
 from app.workload_limits import MAX_CSV_BYTES, MIN_WORKLOAD_SERVICES, MIN_WORKLOAD_STEPS
@@ -142,7 +143,13 @@ async def wait_for_disconnect(request: Request) -> None:
 
 
 async def persist_result(
-    request: Request, client_id: str, source: str, mode: str, result: dict, duration_ms: int
+    request: Request,
+    client_id: str,
+    source: str,
+    mode: str,
+    result: dict,
+    duration_ms: int,
+    run_id: str | None = None,
 ) -> dict:
     repo = getattr(request.app.state, "repo", None)
     if repo is None:
@@ -162,6 +169,7 @@ async def persist_result(
                 status="ok",
                 result=result,
                 duration_ms=duration_ms,
+                run_id=run_id,
             )
             run_id = record["id"]
     except Exception as exc:
@@ -190,6 +198,8 @@ async def execute_job(
     mode: ExperimentMode,
     parameters: dict,
     contents: bytes | None,
+    run_id: str | None,
+    receipt: bool,
 ) -> Response:
     started = time.perf_counter()
     simulations = request.app.state.simulations
@@ -210,7 +220,10 @@ async def execute_job(
         mode,
         json.loads(encoded),
         duration_ms,
+        run_id,
     )
+    if receipt and metadata["saved"]:
+        return JSONResponse({"completion": "receipt", **metadata})
     return Response(
         content=encoded[:-1] + b"," + json.dumps(metadata, separators=(",", ":")).encode()[1:],
         media_type="application/json",
@@ -226,14 +239,35 @@ async def respond_to_simulation(
     file: UploadFile | None = None,
 ) -> Response:
     visitor = rate_limiter.extract_client_id(request)
+    preview = parameters.get("preview")
+    key = None if preview else request.headers.get("Idempotency-Key")
+    run_id = operation_run_id(client_id, key) if key is not None else None
+    receipt = run_id is not None and request.headers.get("X-CloudPilot-Response") == "receipt"
     with request.app.state.simulations.admit(visitor):
+        if run_id:
+            repo = request.app.state.repo
+            try:
+                async with asyncio.timeout(2):
+                    summary = await repo.get_run_summary(client_id, run_id)
+                    if summary is not None:
+                        metadata = {"saved": True, "run_id": run_id}
+                        if receipt:
+                            return JSONResponse({"completion": "receipt", **metadata})
+                        row = await repo.get_run(client_id, run_id)
+                        if row is not None and isinstance(row["result"], dict):
+                            return JSONResponse({**row["result"], **metadata})
+                        raise RuntimeError("Saved result unavailable")
+            except Exception as exc:
+                raise HTTPException(
+                    503, "Could not verify whether this run already exists."
+                ) from exc
         contents = None
         if file is not None:
             contents = await file.read(MAX_CSV_BYTES + 1)
             if len(contents) > MAX_CSV_BYTES:
                 raise HTTPException(413, "Uploaded CSV exceeds the 5 MiB limit.")
         work = asyncio.create_task(
-            execute_job(request, settings, client_id, mode, parameters, contents)
+            execute_job(request, settings, client_id, mode, parameters, contents, run_id, receipt)
         )
         disconnect = asyncio.create_task(wait_for_disconnect(request))
         try:

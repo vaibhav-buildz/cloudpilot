@@ -3,6 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
   isPathSafe,
   isRouteAllowed,
+  isValidUuid4,
   resolveVisitorId,
   sanitizeForwardHeaders,
   validateBodySizeAndType,
@@ -187,6 +188,26 @@ export default async function handler(
   const forwardHeaders = sanitizeForwardHeaders(req.headers, apiKey, visitorId);
   const isSimulation =
     method === "POST" && (pathname === "/api/simulate" || pathname === "/api/simulate/csv");
+  const operationKey = req.headers["idempotency-key"];
+  if (isSimulation && operationKey !== undefined) {
+    if (typeof operationKey !== "string" || !isValidUuid4(operationKey)) {
+      res.statusCode = 422;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ detail: "Idempotency-Key must be a UUID4." }));
+      return;
+    }
+    if (isNew) {
+      // Establish the cookie independently of the expensive response.
+      res.statusCode = 428;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ detail: "Visitor session established. Submit again to start the experiment." }));
+      return;
+    }
+    forwardHeaders["Idempotency-Key"] = operationKey;
+    if (req.headers["x-cloudpilot-response"] === "receipt") {
+      forwardHeaders["X-CloudPilot-Response"] = "receipt";
+    }
+  }
   if (isSimulation && matchesServerKey(req.headers.authorization, `Bearer ${apiKey}`)) {
     // The backend's private canary flag still controls access. Never forward the opt-in credential.
     forwardHeaders["X-CloudPilot-Extended-Canary"] = "1";

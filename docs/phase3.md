@@ -8,6 +8,14 @@ The validation-based selector checks CPU feasibility and violation rates before 
 
 History filters apply to the current page. CSV settings can be copied, but repeating a CSV run requires the original dataset. The upload preview reads at most 5 MiB and inspects up to 100,000 rows on the device. Optional server validation uses the same workload parser and admission limits as simulation and returns compatibility without training or writing a history row.
 
+## Recovering a saved run
+
+After a missing or interrupted response, click **Check for saved result**. The lookup reads the current visitor’s History. If it finds a completed run, **Open saved result** takes you to the saved details, where you can retry loading them or export them. The same recovery control is available after refreshing the tab. A missing lookup leaves the outcome unconfirmed. Use **Prepare a new run** when you intend to start a separate simulation.
+
+The web client submits each simulation once. The API optionally accepts a UUID4 `Idempotency-Key` and `X-CloudPilot-Response: receipt`. A confirmed save returns a compact receipt. Callers can retrieve details with `GET /api/runs/{id}`, or recover the receipt with `GET /api/runs/recovery/{key}` using the same visitor session. Repeating a key while its saved run exists returns that run. The admission gate protects work in progress. A run that was never saved, was deleted, or aged out of History has no durable replay record. Unkeyed requests and unconfirmed saves retain the full simulation response.
+
+Hosted testing has observed occasional incomplete or delayed HTTP/1.1 bodies after Vercel reports that the function finished writing. HTTP/2 has completed equivalent extended workloads. The recovery lookup and the saved run remain usable independently of the initial response. The exact downstream cause remains open.
+
 ## Offline sensitivity
 
 Create a JSON array containing synthetic configurations. Each object accepts the same parameters and optional generator settings as the simulation form. This example varies the target on the same trace.

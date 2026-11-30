@@ -12,6 +12,7 @@ import type { ExperimentMode } from "../types/api";
 import { runSimulationCsv, validateSimulationCsv } from "../api/client";
 import { NumberField, RunActions } from "../components/ExperimentControls";
 import { SimulationResultView } from "../components/SimulationResultView";
+import { SimulationRecovery } from "../components/SimulationRecovery";
 import { downloadText } from "../components/experimentExport";
 import { MAX_PREVIEW_BYTES, previewDataset, sampleDataset } from "./datasetPreview";
 import {
@@ -32,7 +33,7 @@ api,2026-01-01T00:05Z,0.38`;
 
 export function UploadPage() {
   const { limits, usingFallback } = useLimits();
-  const experiment = useExperiment();
+  const experiment = useExperiment("csv");
   const [mode, setMode] = useState<ExperimentMode>("cpu-only");
   const extended = mode === "extended-v1";
   const [file, setFile] = useState<File | null>(null);
@@ -135,8 +136,9 @@ export function UploadPage() {
       return;
     }
     setFraction(null);
-    void experiment.execute((signal) =>
-      runSimulationCsv(file, rate, signal, setFraction, mode),
+    if (experiment.recovery.pending) return;
+    void experiment.execute((signal, key) =>
+      runSimulationCsv(file, rate, signal, setFraction, mode, key),
     ).finally(() => setFile(null));
   }
 
@@ -274,8 +276,9 @@ export function UploadPage() {
               uploadComplete ? "Evaluating workload" : "Uploading workload"
             }
             icon={<Upload size={15} aria-hidden="true" />}
-            disabled={!file || validating}
+            disabled={!file || validating || Boolean(experiment.recovery.pending)}
           />
+          {!experiment.loading && <SimulationRecovery recovery={experiment.recovery} onPrepare={() => experiment.setError("")} />}
         </form>
         <aside className="exp-panel exp-aside" aria-label="CSV requirements">
           <header className="exp-panel-heading">

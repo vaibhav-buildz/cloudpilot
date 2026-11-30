@@ -66,6 +66,8 @@ export function isRouteAllowed(method: string, path: string): boolean {
     if (normPath === "/api/runs") return true;
     const runMatch = normPath.match(/^\/api\/runs\/([0-9a-fA-F-]{36})$/);
     if (runMatch && isValidUuid4(runMatch[1])) return true;
+    const recovery = normPath.match(/^\/api\/runs\/recovery\/([0-9a-fA-F-]{36})$/);
+    if (recovery && isValidUuid4(recovery[1])) return true;
   } else if (normMethod === "POST") {
     if (normPath === "/api/simulate" || normPath === "/api/simulate/csv")
       return true;

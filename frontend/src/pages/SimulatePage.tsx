@@ -14,6 +14,7 @@ import { balanced, generatorFields, generatorPresets, validateGenerator } from "
 import { runSimulation } from "../api/client";
 import { NumberField, RunActions } from "../components/ExperimentControls";
 import { SimulationResultView } from "../components/SimulationResultView";
+import { SimulationRecovery } from "../components/SimulationRecovery";
 import {
   MIN_SERVICES,
   MIN_STEPS,
@@ -113,7 +114,7 @@ export function SimulatePage() {
       return;
     }
     setInvalidField("");
-    void experiment.execute((signal) => runSimulation(payload, signal));
+    void experiment.execute((signal, key) => runSimulation(payload, signal, key));
   }
 
   function clearValidation() {
@@ -284,7 +285,9 @@ export function SimulatePage() {
             error={experiment.error}
             action="Run simulation"
             busyLabel="Running simulation"
+            disabled={Boolean(experiment.recovery.pending)}
           />
+          {!experiment.loading && <SimulationRecovery recovery={experiment.recovery} onPrepare={clearValidation} />}
         </form>
         <aside className="exp-panel exp-aside" aria-label="Experiment preview">
           <header className="exp-panel-heading">

@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.db.repository import RunRepository
+from app.operation_id import operation_run_id
 from app.security import verify_api_key
 
 router = APIRouter(prefix="/runs", tags=["Runs"])
@@ -39,6 +40,19 @@ async def list_runs(
 ) -> list[dict[str, Any]]:
     """List simulation runs for authenticated client ordered by created_at desc."""
     return await repo.list_runs(client_id=client_id, limit=limit, offset=offset)
+
+
+@router.get("/recovery/{key}")
+async def recover_run(
+    key: str,
+    client_id: Annotated[str, Depends(verify_api_key)],
+    repo: Annotated[RunRepository, Depends(get_repo)],
+) -> dict[str, Any]:
+    run_id = operation_run_id(client_id, key)
+    row = await repo.get_run_summary(client_id, run_id)
+    if row is None or row["status"] != "ok":
+        raise HTTPException(404, "No saved result is available for this request yet.")
+    return {"completion": "receipt", "saved": True, "run_id": run_id}
 
 
 @router.get("/{id}")
