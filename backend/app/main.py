@@ -9,7 +9,8 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, Depends, FastAPI, Request, Response, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
@@ -29,6 +30,58 @@ from app.simulation_process import SimulationProcesses
 
 logger = logging.getLogger("cloudpilot")
 REQUEST_ID = re.compile(r"[a-f0-9]{32}")
+
+
+class RequestBodyLimit:
+    """Bound bodies without declared lengths before the framework parses them."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] != "POST":
+            await self.app(scope, receive, send)
+            return
+
+        limit = (
+            5 * 1024 * 1024 if scope["path"].rstrip("/") == "/api/simulate/csv" else self.max_bytes
+        )
+        declared = Headers(scope=scope).get("Content-Length")
+        if declared is not None and not re.fullmatch(r"[0-9]{1,20}", declared):
+            response = JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
+            await response(scope, receive, send)
+            return
+        if declared is None:
+            chunks = bytearray()
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+                body = message.get("body", b"")
+                if len(chunks) + len(body) > limit:
+                    break
+                chunks.extend(body)
+                if not message.get("more_body", False):
+                    buffered: bytes | None = bytes(chunks)
+                    chunks.clear()
+
+                    async def replay() -> Message:
+                        nonlocal buffered
+                        if buffered is None:
+                            return await receive()
+                        initial, buffered = buffered, None
+                        return {"type": "http.request", "body": initial}
+
+                    await self.app(scope, replay, send)
+                    return
+        elif int(declared) <= limit:
+            await self.app(scope, receive, send)
+            return
+        response = JSONResponse(
+            {"detail": "Request body exceeds allowed size limit"}, status_code=413
+        )
+        await response(scope, receive, send)
 
 
 class SimulationResponseTelemetry:
@@ -117,6 +170,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="ML-based CPU resource allocation engine for cloud workloads",
         version="0.1.0",
         lifespan=lifespan,
+        docs_url=None if app_settings.APP_ENV == "production" else "/docs",
+        redoc_url=None if app_settings.APP_ENV == "production" else "/redoc",
+        openapi_url=None if app_settings.APP_ENV == "production" else "/openapi.json",
     )
 
     # Store settings, repository, and wire dependency override for consistent app instances
@@ -124,6 +180,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.repo = repo
     app.state.simulations = simulations
     app.dependency_overrides[get_settings] = lambda: app_settings
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = [
+            {"loc": error["loc"], "msg": "Invalid request value", "type": error["type"]}
+            for error in exc.errors()
+        ]
+        return JSONResponse({"detail": errors}, status_code=422)
 
     # Strict CORS configuration
     app.add_middleware(
@@ -141,6 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ],
         expose_headers=["Retry-After"],
     )
+    app.add_middleware(RequestBodyLimit, max_bytes=app_settings.MAX_REQUEST_BODY_BYTES)
 
     @app.middleware("http")
     async def security_and_telemetry_middleware(request: Request, call_next) -> Response:
@@ -152,37 +217,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not REQUEST_ID.fullmatch(request_id):
             request_id = uuid.uuid4().hex
 
-        # Enforce maximum request body size (1 MB default limit, bypassed for 5 MB CSV multipart)
-        content_length = request.headers.get("content-length")
-        if content_length:
-            try:
-                # If uploading to /api/simulate/csv, allow up to 5 MB
-                max_bytes = (
-                    5 * 1024 * 1024
-                    if request.url.path == "/api/simulate/csv"
-                    else app_settings.MAX_REQUEST_BODY_BYTES
-                )
-                if int(content_length) > max_bytes:
-                    return JSONResponse(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        content={"detail": "Request body exceeds allowed size limit"},
-                        headers={"X-Request-ID": request_id},
-                    )
-            except ValueError:
-                pass
-
         try:
+            # FastAPI parses form bodies before running route dependencies. Check
+            # the bridge credential before consuming simulation bodies.
+            if request.method == "POST" and request.scope["path"].rstrip("/") in {
+                "/api/simulate",
+                "/api/simulate/csv",
+            }:
+                verify_api_key(request, request.headers.get("X-API-Key"), app_settings)
             response = await call_next(request)
-        except Exception:
-            logger.exception(
-                "Unhandled error during request processing",
+        except HTTPException as exc:
+            response = JSONResponse(
+                {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
+            )
+        except Exception as exc:
+            logger.error(
+                "Unhandled request error (%s)",
+                type(exc).__name__,
                 extra={
                     "request_id": request_id,
                     "method": request.method,
-                    "path": request.url.path,
                 },
             )
-            return JSONResponse(
+            response = JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={"detail": "Internal server error"},
                 headers={"X-Request-ID": request_id},
@@ -195,17 +252,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["X-Request-ID"] = request_id
+        response.headers["Cache-Control"] = "no-store"
 
         # Log request completion with structured telemetry (secrets are strictly excluded)
-        client_ip = request.client.host if request.client else "unknown"
+        route = getattr(request.scope.get("route"), "path", "<unmatched>")
         logger.info(
-            f"{request.method} {request.url.path} -> {response.status_code}",
+            "Request completed",
             extra={
                 "request_id": request_id,
                 "method": request.method,
-                "path": request.url.path,
+                "path": route,
                 "status_code": response.status_code,
-                "client_ip": client_ip,
                 "duration_ms": duration_ms,
             },
         )

@@ -83,7 +83,8 @@ export default async function handler(
   const method = (req.method || "GET").toUpperCase();
 
   // Validate upstream configuration
-  const upstreamCheck = validateUpstreamUrl(process.env.BACKEND_URL);
+  const production = process.env.VERCEL_ENV === "production";
+  const upstreamCheck = validateUpstreamUrl(process.env.BACKEND_URL, production);
   if (!upstreamCheck.valid || !upstreamCheck.url) {
     res.statusCode = 503;
     res.setHeader("Content-Type", "application/json");
@@ -111,12 +112,13 @@ export default async function handler(
   // Parse path and query
   const rawUrl = req.url || "/";
   let pathname: string;
-  const queryObj: Record<string, string> = {};
+  const queryObj: Record<string, string> = Object.create(null);
 
   try {
     const parsed = new URL(rawUrl, "http://localhost");
     pathname = parsed.pathname;
     parsed.searchParams.forEach((val, key) => {
+      if (Object.hasOwn(queryObj, key)) throw new Error("Duplicate query parameter");
       queryObj[key] = val;
     });
   } catch {
@@ -127,7 +129,7 @@ export default async function handler(
   }
 
   // Path sanitization
-  if (!isPathSafe(pathname) || !isPathSafe(rawUrl)) {
+  if (!rawUrl.startsWith("/") || !isPathSafe(pathname) || !isPathSafe(rawUrl)) {
     res.statusCode = 400;
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ detail: "Invalid or unsafe path characters" }));
@@ -141,6 +143,7 @@ export default async function handler(
     res.end(JSON.stringify({ detail: "Route not found or method not allowed" }));
     return;
   }
+  pathname = pathname.replace(/\/+$/, "");
 
   // Query parameter validation
   const queryValidation = validateQueryParams(pathname, queryObj);
@@ -155,7 +158,7 @@ export default async function handler(
   if (method === "POST" || method === "DELETE") {
     const origin = req.headers["origin"] as string | undefined;
     const host = req.headers["host"] as string | undefined;
-    if (!verifySameOrigin(origin, host)) {
+    if (!verifySameOrigin(origin, host, req.headers["sec-fetch-site"] as string | undefined, production)) {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ detail: "Cross-origin request forbidden" }));
@@ -271,6 +274,7 @@ export default async function handler(
       headers: forwardHeaders,
       body: bodyBuffer,
       signal: controller.signal,
+      redirect: "error",
     });
     const headerMs = elapsed();
     const encoding = upstreamRes.headers.get("content-encoding")?.toLowerCase() ?? "identity";

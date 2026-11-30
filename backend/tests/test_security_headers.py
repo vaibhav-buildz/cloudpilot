@@ -54,3 +54,38 @@ def test_payload_size_limit_rejects_large_bodies():
     )
     assert response.status_code == 413
     assert "exceeds" in response.json()["detail"]
+
+
+def test_payload_limit_applies_to_undeclared_length():
+    settings = Settings(CLOUDPILOT_API_KEY=TEST_VALID_KEY, MAX_REQUEST_BODY_BYTES=32)
+    response = TestClient(create_app(settings)).post(
+        "/api/simulate",
+        headers={"X-API-Key": TEST_VALID_KEY, "Content-Type": "application/json"},
+        content=iter([b" " * 16, b" " * 17]),
+    )
+    assert response.status_code == 413
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_validation_does_not_echo_submitted_values(client: TestClient):
+    probe = "synthetic information that should not be reflected"
+    response = client.post(
+        "/api/simulate", json={"seed": probe}, headers={"X-API-Key": TEST_VALID_KEY}
+    )
+    assert response.status_code == 422
+    assert probe not in response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "seed"]
+
+
+def test_csv_checks_bridge_key_before_parsing_multipart(client: TestClient):
+    response = client.post(
+        "/api/simulate/csv", headers={"Content-Type": "multipart/form-data"}, content=b""
+    )
+    assert response.status_code == 401
+
+
+def test_duplicate_authentication_headers_are_rejected(client: TestClient):
+    response = client.get(
+        "/api/ping", headers=[("X-API-Key", TEST_VALID_KEY), ("X-API-Key", "invalid")]
+    )
+    assert response.status_code == 401

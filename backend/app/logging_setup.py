@@ -50,8 +50,8 @@ class JsonFormatter(logging.Formatter):
                     val = mask_secrets(val)
                 log_data[attr] = val
 
-        if record.exc_info:
-            log_data["exception"] = self.formatException(record.exc_info)
+        if record.exc_info and record.exc_info[0] is not None:
+            log_data["exception"] = record.exc_info[0].__name__
 
         return json.dumps(log_data, default=str)
 
@@ -77,5 +77,6 @@ def setup_logging(log_level: str = "INFO") -> logging.Logger:
     handler.setFormatter(JsonFormatter())
     handler.addFilter(SecretFilter())
     root_logger.addHandler(handler)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     return logging.getLogger("cloudpilot")

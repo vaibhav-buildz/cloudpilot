@@ -2,24 +2,23 @@
 
 from __future__ import annotations
 
-import hashlib
+import math
 import threading
 import time
-import uuid
-from collections import defaultdict
+from collections import OrderedDict
 
 from fastapi import Depends, HTTPException, Request, status
 
 from app.config import Settings, get_settings
-from app.security import hash_client_key
 
 
 class SlidingWindowRateLimiter:
     """Thread-safe in-memory sliding window rate limiter per client."""
 
-    def __init__(self, window_seconds: float = 60.0) -> None:
+    def __init__(self, window_seconds: float = 60.0, max_clients: int = 4096) -> None:
         self.window_seconds = window_seconds
-        self._history: dict[str, list[float]] = defaultdict(list)
+        self.max_clients = max_clients
+        self._history: OrderedDict[str, list[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def reset(self) -> None:
@@ -28,23 +27,10 @@ class SlidingWindowRateLimiter:
             self._history.clear()
 
     def extract_client_id(self, request: Request) -> str:
-        """Extract client identifier from request state, API key hash, or fallback to IP."""
+        """Use authenticated request state, or the connection address in development."""
         state_client_id = getattr(request.state, "client_id", None)
         if state_client_id:
             return f"key:{state_client_id}"
-
-        api_key = request.headers.get("X-API-Key")
-        if api_key:
-            visitor_id = request.headers.get("X-Visitor-Id")
-            if visitor_id:
-                try:
-                    parsed = uuid.UUID(visitor_id, version=4)
-                    if str(parsed) == visitor_id.lower() and parsed.version == 4:
-                        scoped = hashlib.sha256(f"{api_key}:{visitor_id}".encode()).hexdigest()
-                        return f"key:{scoped}"
-                except (ValueError, AttributeError):
-                    pass
-            return f"key:{hash_client_key(api_key)}"
 
         client_host = request.client.host if request.client else "127.0.0.1"
         return f"ip:{client_host}"
@@ -56,16 +42,26 @@ class SlidingWindowRateLimiter:
         """
         limit = settings.RATE_LIMIT_PER_MIN
         client_id = self.extract_client_id(request)
-        now = time.time()
-        window_start = now - self.window_seconds
-
         with self._lock:
-            timestamps = [ts for ts in self._history[client_id] if ts > window_start]
+            now = time.monotonic()
+            window_start = now - self.window_seconds
+            while self._history:
+                _, oldest_history = next(iter(self._history.items()))
+                if oldest_history[-1] > window_start:
+                    break
+                self._history.popitem(last=False)
+
+            previous = self._history.get(client_id)
+            if previous is None and len(self._history) >= self.max_clients:
+                retry_after = max(1, math.ceil(oldest_history[-1] + self.window_seconds - now))
+                raise HTTPException(
+                    429, "Rate limit exceeded", headers={"Retry-After": str(retry_after)}
+                )
+            timestamps = [ts for ts in previous or [] if ts > window_start]
 
             if len(timestamps) >= limit:
                 oldest_in_window = timestamps[0]
-                retry_after = max(1, int(oldest_in_window + self.window_seconds - now))
-                self._history[client_id] = timestamps
+                retry_after = max(1, math.ceil(oldest_in_window + self.window_seconds - now))
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail="Rate limit exceeded",
@@ -74,6 +70,7 @@ class SlidingWindowRateLimiter:
 
             timestamps.append(now)
             self._history[client_id] = timestamps
+            self._history.move_to_end(client_id)
 
 
 class GlobalSimulationRateLimiter:
@@ -95,14 +92,13 @@ class GlobalSimulationRateLimiter:
         Raises HTTP 429 with Retry-After header if limit is exceeded.
         """
         limit = settings.GLOBAL_SIM_PER_MIN
-        now = time.time()
-        window_start = now - self.window_seconds
-
         with self._lock:
+            now = time.monotonic()
+            window_start = now - self.window_seconds
             self._timestamps = [ts for ts in self._timestamps if ts > window_start]
             if len(self._timestamps) >= limit:
                 oldest_in_window = self._timestamps[0]
-                retry_after = max(1, int(oldest_in_window + self.window_seconds - now))
+                retry_after = max(1, math.ceil(oldest_in_window + self.window_seconds - now))
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail="Global simulation rate limit exceeded. Please retry later.",

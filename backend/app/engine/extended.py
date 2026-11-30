@@ -12,7 +12,7 @@ from math import ceil, isfinite
 
 import numpy as np
 
-from app.engine.csv_loader import MAX_CSV_BYTES
+from app.engine.csv_loader import MAX_CSV_BYTES, MAX_CSV_COLUMNS
 from app.engine.diagnostics import MAX_POINTS, sample_indices
 from app.engine.features import MIN_HISTORY_REQUIRED, MIN_WORKLOAD_SERVICES, MIN_WORKLOAD_STEPS
 from app.engine.generator import generate_workload
@@ -34,12 +34,16 @@ def check_size(n_services: int, n_steps: int) -> None:
         raise ValueError(f"Use {MIN_WORKLOAD_STEPS}–{MAX_STEPS} five-minute observations.")
 
 
-def parse_extended_csv(content: bytes) -> tuple[np.ndarray, np.ndarray]:
+def parse_extended_csv(
+    content: bytes, *, max_services: int = MAX_SERVICES, max_steps: int = MAX_STEPS
+) -> tuple[np.ndarray, np.ndarray]:
     if len(content) > MAX_CSV_BYTES:
         raise ValueError("CSV exceeds the 5 MiB limit.")
     try:
         reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")), strict=True)
         header = reader.fieldnames or []
+        if len(header) > MAX_CSV_COLUMNS:
+            raise ValueError(f"CSV must use at most {MAX_CSV_COLUMNS} columns.")
         if not set(REQUIRED_COLUMNS).issubset(header) or len(set(header)) != len(header):
             raise ValueError("CSV requires unique columns: " + ", ".join(REQUIRED_COLUMNS))
         records: dict[str, dict[int | datetime, tuple[float, float]]] = defaultdict(dict)
@@ -81,7 +85,9 @@ def parse_extended_csv(content: bytes) -> tuple[np.ndarray, np.ndarray]:
             if key in series:
                 raise ValueError(f"Line {reader.line_num}: duplicate service and interval.")
             series[key] = (cpu, memory)
-            if len(series) > MAX_STEPS or len(records) > MAX_SERVICES:
+            if len(series) > min(max_steps, MAX_STEPS) or len(records) > min(
+                max_services, MAX_SERVICES
+            ):
                 raise ValueError("CSV exceeds the extended experiment workload limits.")
     except (UnicodeDecodeError, csv.Error) as exc:
         raise ValueError("Upload a valid UTF-8 CSV.") from exc
