@@ -23,13 +23,14 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     APP_ENV: Literal["development", "production"] = "development"
     CLOUDPILOT_API_KEY: str = ""
     DEV_AUTH_DISABLED: bool = False
     ALLOWED_ORIGIN: str = "http://localhost:5173"
-    RATE_LIMIT_PER_MIN: int = Field(default=30, ge=1)
+    RATE_LIMIT_PER_MIN: int = Field(default=30, ge=1, le=300)
 
     # Simulation engine limits
     SIM_MAX_STEPS: int = Field(default=1000, ge=1)

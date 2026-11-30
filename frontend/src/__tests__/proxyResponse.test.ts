@@ -33,6 +33,16 @@ afterEach(async () => {
 });
 
 describe("proxy response delivery", () => {
+  it("rejects malformed URL input and duplicate pagination filters before forwarding", async () => {
+    const upstream = vi.fn<RequestListener>((_req, res) => res.end("{}"));
+    const proxy = await startProxy(upstream);
+    const malformed = await fetch(proxy + "/api/%");
+    const duplicate = await fetch(proxy + "/api/runs?limit=1&limit=2");
+    expect(malformed.status).toBe(400);
+    expect(duplicate.status).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it("frames the actual decoded bytes of a compressed result", async () => {
     const text = JSON.stringify({ trace: "é".repeat(150_000) });
     const compressed = gzipSync(text);

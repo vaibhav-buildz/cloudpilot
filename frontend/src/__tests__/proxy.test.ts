@@ -155,6 +155,11 @@ describe("Proxy Helper: Cookie and Visitor Scoping", () => {
     expect(parsed["foo"]).toBe("bar");
   });
 
+  it("does not select a visitor from ambiguous cookies", () => {
+    const visitor = "c0000000-0000-4000-8000-000000000001";
+    expect(resolveVisitorId(`cp_vid=${visitor}; cp_vid=${visitor}`).isNew).toBe(true);
+  });
+
   it("preserves an existing valid UUID4 cookie", () => {
     const existingUuid = "c0000000-0000-4000-8000-000000000001";
     const res = resolveVisitorId(`cp_vid=${existingUuid}`);

@@ -12,7 +12,7 @@ export function isValidUuid4(val?: string | null): boolean {
   return UUID4_REGEX.test(val);
 }
 
-export function validateUpstreamUrl(url?: string): {
+export function validateUpstreamUrl(url?: string, production = false): {
   valid: boolean;
   error?: string;
   url?: string;
@@ -27,13 +27,17 @@ export function validateUpstreamUrl(url?: string): {
       parsed.hostname === "localhost" ||
       parsed.hostname === "127.0.0.1" ||
       parsed.hostname === "0.0.0.0";
-    if (!isLocal && parsed.protocol !== "https:") {
+    if (
+      parsed.username || parsed.password || parsed.search || parsed.hash ||
+      parsed.pathname !== "/" ||
+      (parsed.protocol !== "https:" && !(isLocal && !production && parsed.protocol === "http:"))
+    ) {
       return {
         valid: false,
         error: "BACKEND_URL must use HTTPS protocol in production",
       };
     }
-    return { valid: true, url: trimmed };
+    return { valid: true, url: parsed.origin };
   } catch {
     return { valid: false, error: "BACKEND_URL is not a valid URL" };
   }
@@ -41,7 +45,12 @@ export function validateUpstreamUrl(url?: string): {
 
 export function isPathSafe(rawPath: string): boolean {
   if (!rawPath || typeof rawPath !== "string") return false;
-  const decoded = decodeURIComponent(rawPath);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return false;
+  }
   if (
     rawPath.includes("..") ||
     rawPath.includes("\\") ||
@@ -119,13 +128,14 @@ export function validateQueryParams(
 }
 
 export function parseCookies(cookieHeader?: string): Record<string, string> {
-  const map: Record<string, string> = {};
+  const map: Record<string, string> = Object.create(null);
   if (!cookieHeader) return map;
   const parts = cookieHeader.split(";");
   for (const p of parts) {
     const [k, ...v] = p.trim().split("=");
     if (k) {
-      map[k.trim()] = v.join("=").trim();
+      const name = k.trim();
+      map[name] = Object.hasOwn(map, name) ? "" : v.join("=").trim();
     }
   }
   return map;
@@ -149,24 +159,21 @@ export function resolveVisitorId(cookieHeader?: string): {
 
 export function verifySameOrigin(
   originHeader?: string,
-  hostHeader?: string
+  hostHeader?: string,
+  fetchSite?: string,
+  production = false
 ): boolean {
+  if (fetchSite === "cross-site" || fetchSite === "same-site") return false;
   if (!originHeader) {
     return true; // Non-browser or direct
   }
   try {
     const originUrl = new URL(originHeader);
     if (!hostHeader) return false;
-    const hostName = hostHeader.split(":")[0];
-    const originHostName = originUrl.hostname;
-
-    if (
-      (originHostName === "localhost" || originHostName === "127.0.0.1") &&
-      (hostName === "localhost" || hostName === "127.0.0.1")
-    ) {
-      return true;
-    }
-    return originUrl.host.toLowerCase() === hostHeader.toLowerCase();
+    const isLocal = originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1";
+    return originUrl.origin === originHeader &&
+      (originUrl.protocol === "https:" || (!production && isLocal && originUrl.protocol === "http:")) &&
+      originUrl.host.toLowerCase() === hostHeader.toLowerCase();
   } catch {
     return false;
   }
@@ -182,7 +189,7 @@ export function sanitizeForwardHeaders(
     "X-Visitor-Id": visitorId,
   };
 
-  const allowedToForward = ["content-type", "accept", "content-length"];
+  const allowedToForward = ["content-type", "accept"];
   for (const [key, val] of Object.entries(incomingHeaders)) {
     const lowerKey = key.toLowerCase();
     if (allowedToForward.includes(lowerKey) && val !== undefined) {
@@ -199,11 +206,10 @@ export function validateBodySizeAndType(
   method?: string
 ): { valid: boolean; status?: number; error?: string } {
   if (contentLength !== undefined) {
-    const len =
-      typeof contentLength === "number"
-        ? contentLength
-        : parseInt(contentLength, 10);
-    if (!isNaN(len) && len > MAX_BODY_BYTES) {
+    if (!/^\d{1,20}$/.test(String(contentLength))) {
+      return { valid: false, status: 400, error: "Invalid Content-Length" };
+    }
+    if (Number(contentLength) > MAX_BODY_BYTES) {
       return {
         valid: false,
         status: 413,
@@ -220,9 +226,9 @@ export function validateBodySizeAndType(
         error: "Unsupported Media Type: Content-Type header is required for POST",
       };
     }
-    const lowerType = contentType.toLowerCase();
-    const isJson = lowerType.startsWith("application/json");
-    const isMultipart = lowerType.startsWith("multipart/form-data");
+    const mediaType = contentType.split(";", 1)[0].trim().toLowerCase();
+    const isJson = mediaType === "application/json";
+    const isMultipart = mediaType === "multipart/form-data";
     if (!isJson && !isMultipart) {
       return {
         valid: false,

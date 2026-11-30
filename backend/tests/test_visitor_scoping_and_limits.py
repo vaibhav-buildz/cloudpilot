@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.engine.csv_loader import MAX_CSV_BYTES
 from app.main import create_app
-from app.ratelimit import global_sim_limiter, rate_limiter
+from app.ratelimit import SlidingWindowRateLimiter, global_sim_limiter, rate_limiter
 from tests.conftest import TEST_VALID_KEY, mock_simulation
 
 VISITOR_1 = "11111111-1111-4111-8111-111111111111"
@@ -17,6 +20,22 @@ VISITOR_2 = "22222222-2222-4222-8222-222222222222"
 INVALID_VISITOR_UUID = "not-a-valid-uuid"
 # UUID v1 (version nibble is 1 instead of 4)
 UUID_V1 = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+
+
+def test_visitor_rate_limiter_bounds_tracking_and_expires_idle_entries(monkeypatch):
+    clock = 100.0
+    monkeypatch.setattr("app.ratelimit.time.monotonic", lambda: clock)
+    limiter = SlidingWindowRateLimiter(max_clients=2)
+    settings = Settings(CLOUDPILOT_API_KEY=TEST_VALID_KEY, RATE_LIMIT_PER_MIN=1)
+    for visitor in ("first", "second"):
+        limiter.check(SimpleNamespace(state=SimpleNamespace(client_id=visitor)), settings)
+    newcomer = SimpleNamespace(state=SimpleNamespace(client_id="third"))
+    with pytest.raises(HTTPException) as rejection:
+        limiter.check(newcomer, settings)
+    assert rejection.value.status_code == 429
+    assert rejection.value.headers == {"Retry-After": "60"}
+    clock += 60
+    limiter.check(newcomer, settings)
 
 
 def test_two_visitors_have_separate_history() -> None:

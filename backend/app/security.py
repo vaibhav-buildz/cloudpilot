@@ -44,6 +44,11 @@ def verify_api_key(
     The X-Visitor-Id header is never trusted without a valid API key.
     Returns a client identifier string and stores it in request.state.client_id.
     """
+    if len(request.headers.getlist("X-API-Key")) > 1:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    if len(request.headers.getlist("X-Visitor-Id")) > 1:
+        raise HTTPException(status_code=422, detail="Multiple visitor identifiers are not allowed.")
+
     if settings.APP_ENV != "production" and settings.DEV_AUTH_DISABLED:
         if not api_key:
             client_id = "dev-unauthenticated"

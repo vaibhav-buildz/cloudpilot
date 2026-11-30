@@ -14,8 +14,12 @@ from app.engine.features import MIN_WORKLOAD_SERVICES, MIN_WORKLOAD_STEPS
 from app.engine.generator import WorkloadData
 from app.workload_limits import MAX_CSV_BYTES as MAX_CSV_BYTES
 
+MAX_CSV_COLUMNS = 128
 
-def load_workload_from_csv(csv_bytes: bytes) -> WorkloadData:
+
+def load_workload_from_csv(
+    csv_bytes: bytes, *, max_services: int | None = None, max_steps: int | None = None
+) -> WorkloadData:
     """Parse, validate, and pivot uploaded workload CSV into WorkloadData array format.
 
     Required columns:
@@ -33,14 +37,18 @@ def load_workload_from_csv(csv_bytes: bytes) -> WorkloadData:
     except UnicodeDecodeError as exc:
         raise ValueError("Uploaded file must be valid UTF-8 text.") from exc
 
-    reader = csv.reader(io.StringIO(text))
+    reader = csv.reader(io.StringIO(text), strict=True)
     try:
         header = next(reader)
     except StopIteration as exc:
         raise ValueError("Uploaded CSV is empty.") from exc
+    except csv.Error as exc:
+        raise ValueError("Uploaded file must be valid CSV.") from exc
 
     # Normalize header column names
     col_map = {col.strip().lower(): idx for idx, col in enumerate(header)}
+    if len(header) > MAX_CSV_COLUMNS or len(col_map) != len(header):
+        raise ValueError(f"CSV must have unique columns and use at most {MAX_CSV_COLUMNS}.")
     required_cols = {"service_id", "timestamp", "cpu_demand"}
     missing = required_cols - set(col_map.keys())
     if missing:
@@ -58,8 +66,8 @@ def load_workload_from_csv(csv_bytes: bytes) -> WorkloadData:
     for line_num, row in enumerate(reader, start=2):
         if not row:
             continue
-        if len(row) <= max(srv_idx, time_idx, cpu_idx):
-            raise ValueError(f"Line {line_num}: malformed row with insufficient columns.")
+        if len(row) != len(header):
+            raise ValueError(f"Line {line_num}: malformed row with a different column count.")
 
         service_id = row[srv_idx].strip()
         timestamp = row[time_idx].strip()
@@ -67,22 +75,27 @@ def load_workload_from_csv(csv_bytes: bytes) -> WorkloadData:
 
         if not service_id:
             raise ValueError(f"Line {line_num}: 'service_id' cannot be blank.")
-        if not timestamp:
-            raise ValueError(f"Line {line_num}: 'timestamp' cannot be blank.")
+        if not timestamp or not timestamp.isprintable():
+            raise ValueError(f"Line {line_num}: 'timestamp' must be nonempty printable text.")
 
         try:
             cpu_val = float(raw_cpu)
         except ValueError as exc:
-            raise ValueError(
-                f"Line {line_num}: invalid CPU demand '{raw_cpu}', expected float."
-            ) from exc
+            raise ValueError(f"Line {line_num}: invalid CPU demand, expected float.") from exc
 
-        if not isfinite(cpu_val):
-            raise ValueError(f"Line {line_num}: CPU demand must be finite.")
+        if not isfinite(cpu_val) or not isfinite(cpu_val * cpu_val):
+            raise ValueError(f"Line {line_num}: CPU demand must be finite and safe to square.")
         if cpu_val < 0.0:
-            raise ValueError(f"Line {line_num}: negative CPU demand {cpu_val} is prohibited.")
+            raise ValueError(f"Line {line_num}: negative CPU demand is prohibited.")
 
-        service_records[service_id].append((timestamp, cpu_val))
+        records = service_records[service_id]
+        records.append((timestamp, cpu_val))
+        if max_services is not None and len(service_records) > max_services:
+            raise ValueError(f"CSV contains more services than the limit of {max_services}.")
+        if max_steps is not None and len(records) > max_steps:
+            raise ValueError(
+                f"CSV contains more time steps per service than the limit of {max_steps}."
+            )
 
     if not service_records:
         raise ValueError("CSV contains no valid service data rows.")

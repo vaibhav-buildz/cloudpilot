@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import os
 import socket
@@ -53,12 +54,15 @@ def execute_workload(job: dict, content: bytes | None, profile: dict | None = No
         extended = job["mode"] == "extended-v1"
         kwargs = job["parameters"]
         if content is not None:
+            parse_csv = parse_extended_csv if extended else load_workload_from_csv
             try:
-                workload = (
-                    parse_extended_csv(content) if extended else load_workload_from_csv(content)
+                workload = parse_csv(
+                    content, max_services=job["max_services"], max_steps=job["max_steps"]
                 )
             except ValueError as exc:
                 raise InvalidWorkload(str(exc)) from exc
+            except csv.Error as exc:
+                raise InvalidWorkload("Uploaded file must be valid CSV.") from exc
             services, steps = (workload[0] if extended else workload.demand).shape
             for name, value, cap in (
                 ("services", services, job["max_services"]),
