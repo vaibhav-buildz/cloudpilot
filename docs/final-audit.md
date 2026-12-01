@@ -4,7 +4,7 @@
 
 CloudPilot is ready to prepare a stable v1.0.0 application release for its documented research scope. Hosted execution, recovery, core regressions and the original CPU benchmark passed the checks below. The full extended study remains separate from the application release. The hosted delivery and persistence limits remain part of the release notes.
 
-Hosted workload measurements were collected on baseline `9b28b0afceb7dfce472d49aa6579f2118549aba2`. This audit changes the frontend preview, header CSS and documentation. The worker, API, proxy, deployment settings and database schema use the same implementation as the measured baseline.
+Hosted workload measurements were collected on baseline `9b28b0afceb7dfce472d49aa6579f2118549aba2`. This audit changes the frontend preview, header CSS, one development dependency and documentation. The worker, API, proxy, deployment settings and database schema use the same implementation as the measured baseline.
 
 ## Architecture and features
 
@@ -18,6 +18,7 @@ Hosted workload measurements were collected on baseline `9b28b0afceb7dfce472d49a
 - **CSV preview accepted input rejected by the hosted parser.** Preview now flags duplicate normalized CPU columns, inconsistent row widths, a service exceeding the interval cap and CPU magnitudes too large to square safely. The last row now applies the column cap even when the file has no final newline. A focused regression covers those boundaries.
 - **Tablet navigation clipped links.** The shared navigation can wrap without changing link order, keyboard navigation or the existing compact mobile presentation. Chrome showed all links at 768 px after the fix.
 - **Setup and data-handling documentation had drifted.** The root README now documents both experiment modes, the guest workflow and a tested loopback development setup. Deployment instructions wait for readiness before submitting test jobs. Database documentation gives a portable migration link and explains that saved results may contain sampled input-derived numeric chart traces.
+- **CI flagged a critical Windows advisory in a transitive ESLint dependency.** The lockfile now resolves `cross-spawn` 7.1.2. The update is confined to development tooling. [Maintainer advisory](https://github.com/moxystudio/node-cross-spawn/security/advisories/GHSA-ghv9-86vm-4v8m)
 - **The original full extended checkpoint cannot resume against the current source manifest.** The checkpoint is intact. Its record names the original source, dependencies and execution profile. The audit identifies the matching Git commit below so the study can resume with its original provenance.
 
 ## Scientific verification
@@ -32,7 +33,7 @@ The full extended study has **one verified checkpoint of ten**, seed 1. Its 200 
 
 - **Automated:** 145 backend and 61 frontend tests passed. Ruff, ESLint, TypeScript and the production build passed. Tests cover normal, invalid, empty and interrupted workflows, including CSV previews, comparison and efficiency, sensitivity configuration, recovery without resubmission, History, scoped deletion and export formula escaping.
 - **Local developer setup:** FastAPI readiness and the Vite-proxied limits endpoint both returned HTTP 200 using the documented loopback setup. Local CPU and extended synthetic fixtures and an extended server-side CSV preview succeeded.
-- **Browser:** All eight workspace routes and an unknown-route fallback were opened at desktop, 768 px and 320 px. Dark and light themes rendered, tablet navigation wrapped after the fix, and populated extended History displayed responsive filters, charts and export controls at 320 px. Responsive review used Chrome emulation and representative visual checks. It does not constitute a full assistive-technology or accessibility certification.
+- **Browser:** All eight workspace routes and an unknown-route fallback were opened at desktop, 768 px and 320 px. Dark and light themes rendered, tablet navigation wrapped after the fix, and populated extended History displayed responsive filters, charts and export controls at 320 px. The live Compare page loaded existing CPU and extended records and downloaded JSON and CSV. Responsive review used Chrome emulation and representative visual checks. It does not constitute a full assistive-technology or accessibility certification.
 - **Security:** Redacted Git history and the built bundle marker checks passed. The Python audit reported no known runtime advisories. npm reported two moderate React Router package entries, with no high or critical entries. The application uses client-only routing and fixed internal navigation. The Phase 2 production catalog query established RLS enabled, no `anon` or `authenticated` table grants and a service role that bypasses RLS. Phase 6 verified scoped persistence and cross-visitor denial through the production API. [Phase 2 security audit](security-audit.md)
 
 ## Hosted verification and performance
