@@ -38,7 +38,10 @@ function* csvRecords(source: string) {
     if (field.length > MAX_CELL) throw new Error("The preview supports cells up to 4,096 characters.");
   }
   if (quoted) throw new Error("A quoted CSV field is incomplete.");
-  if (field || row.length || closed) yield [...row, field];
+  if (field || row.length || closed) {
+    if (row.length >= MAX_COLUMNS) throw new Error("The preview supports up to 128 columns.");
+    yield [...row, field];
+  }
 }
 
 function timestamp(label: string) {
@@ -60,12 +63,12 @@ export function previewDataset(source: string, mode: ExperimentMode, limits: Lim
   const columns = records.next().value || [];
   const names = extended ? columns : columns.map((name) => name.trim().toLowerCase());
   const required = ["service_id", "timestamp", "cpu_demand", ...(extended ? ["memory_demand_gib"] : [])];
-  const indexes = required.map((name) => names.lastIndexOf(name));
-  const memoryIndex = names.lastIndexOf("memory_demand_gib");
+  const indexes = required.map((name) => names.indexOf(name));
+  const memoryIndex = names.indexOf("memory_demand_gib");
   const missingColumns = required.filter((_, i) => indexes[i] < 0);
   const problems: string[] = [];
   if (missingColumns.length) problems.push("Missing columns: " + missingColumns.join(", "));
-  if (extended && new Set(names).size !== names.length) problems.push("Extended mode requires unique column names.");
+  if (new Set(names).size !== names.length) problems.push("CSV requires unique column names.");
   const sample: string[][] = [];
   const byService = new Map<string, Set<string | number>>();
   const cpu = summary();
@@ -85,7 +88,7 @@ export function previewDataset(source: string, mode: ExperimentMode, limits: Lim
     }
     const n = Number(text);
     if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text) ||
-      !Number.isFinite(n) || n < 0 || (extended && n > MAX_RESOURCE_VALUE)) {
+      !Number.isFinite(n * n) || n < 0 || (extended && n > MAX_RESOURCE_VALUE)) {
       invalid++;
       return;
     }
@@ -105,7 +108,7 @@ export function previewDataset(source: string, mode: ExperimentMode, limits: Lim
     if (!label) missing++;
     add(cpu, row[indexes[2]]?.trim() ?? "", true);
     if (memoryIndex >= 0) add(memory, row[memoryIndex]?.trim() ?? "", extended);
-    if (extended && row.length > columns.length) missing++;
+    if (row.length !== columns.length) missing++;
     if (!id || !label) continue;
     const parsed = timestamp(label);
     if (!parsed || (timestampKind && timestampKind !== parsed.kind)) invalidTimestamp = true;
@@ -133,7 +136,7 @@ export function previewDataset(source: string, mode: ExperimentMode, limits: Lim
   const serviceCap = extended ? limits.extended_max_services : limits.max_services;
   const stepCap = extended ? limits.extended_max_steps : limits.max_steps;
   if (!serviceCap || !stepCap) problems.push("The selected mode is unavailable on this host.");
-  else if (sizes.length < MIN_SERVICES || sizes.length > serviceCap || steps < MIN_STEPS || steps > stepCap) {
+  else if (sizes.length < MIN_SERVICES || sizes.length > serviceCap || steps < MIN_STEPS || sizes.some((size) => size > stepCap)) {
     problems.push(`The selected mode requires ${MIN_SERVICES}–${serviceCap} services and ${MIN_STEPS}–${stepCap} steps.`);
   }
   if (truncated) problems.push("Preview reached its 100,000-observation limit.");

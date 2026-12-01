@@ -24,8 +24,8 @@ All variable names match [backend/app/config.py](../backend/app/config.py) and [
 | `SIM_TIMEOUT_SECONDS` | Render / Local | No | Worker startup, CSV parsing, engine, and encoding budget. Defaults to `42` seconds and is capped at `42` in production. |
 | `SIM_MAX_CONCURRENT` | Render / Local | No | Simultaneous simulation requests per Uvicorn process (default `1`). Excess requests receive a busy response immediately. |
 | `SIM_RF_JOBS`, `SIM_NATIVE_THREADS` | Render / Local | No | Random Forest jobs and BLAS/OpenMP threads per web worker (both default to `1`). |
-| `ENABLE_PRODUCTION_EXTENDED_SIMULATION` | Render | No | Extended-v1 API opt-in. Keep this `false` until hosted verification passes. |
-| `SIM_EXTENDED_MAX_SERVICES`, `SIM_EXTENDED_MAX_STEPS` | Render / Local | No | Independent extended caps (default `4` services and `600` steps). Local opt-in uses `ENABLE_EXTENDED_SIMULATION`. |
+| `ENABLE_PRODUCTION_EXTENDED_SIMULATION` | Render | No | The existing production rollout uses `true`. New Blueprint deployments default to `false` pending hosted verification. |
+| `SIM_EXTENDED_MAX_SERVICES`, `SIM_EXTENDED_MAX_STEPS` | Render / Local | No | Hosted caps `3` and `482`. Local defaults are `4` and `600`, with opt-in through `ENABLE_EXTENDED_SIMULATION`. |
 | `SUPABASE_URL` | Render / Local | No | `https://<project-ref>.supabase.co` (HTTPS required in production). |
 | `SUPABASE_SERVICE_KEY` | Render / Local | Yes | Supabase service role / secret key for PostgREST. |
 | `BACKEND_URL` | Vercel / Local | No | Render backend base URL (`https://...`), used server-side by proxy. |
@@ -64,10 +64,11 @@ Confirm [supabase/migrations/0001_simulation_runs.sql](../supabase/migrations/00
 3. Trigger a manual redeploy (or save changes to trigger restart) so the CORS middleware picks up the Vercel origin.
 
 ### 6. Run End-to-End Smoke Test
-From your local repo root, export `BACKEND_URL`, `FRONTEND_URL`, and `CLOUDPILOT_API_KEY` in your shell and run:
+From the repository root, use the Python environment from the [local setup](../README.md#run-locally). Set `BACKEND_URL`, `FRONTEND_URL`, and `CLOUDPILOT_API_KEY` in your operator environment. Call `GET /health`, then wait for `GET /ready` to return HTTP 200 before running the smoke scripts:
 
 ```bash
 python scripts/smoke_test.py
+python scripts/smoke_csv.py
 ```
 
 All 6 checks (`health`, `ready`, `auth_required`, `proxy_simulate_and_readback`, `cors_preflight`, `simulation_caps`) must print `PASS`.
@@ -78,7 +79,7 @@ All 6 checks (`health`, `ready`, `auth_required`, `proxy_simulate_and_readback`,
 
 - Render documents a roughly one-minute wake-up after idle spin-down. Warm the backend with `GET /health` before running the production smoke scripts. [Render free services](https://render.com/docs/free)
 - The backend allows 42 seconds for the worker, four seconds for save confirmation, and two seconds for pruning. The proxy covers the complete upstream response for 55 seconds, leaving about seven seconds for transport and backend response handling. Vercel allows the function 60 seconds total. [Vercel proxy](../frontend/api/%5B...path%5D.ts)
-- Customers can retry after the backend wakes or a busy slot clears. The proxy aborts the upstream request on disconnect and leaves retries to the client. For rollout and rollback details, see [Phase 5 verification](phase5.md).
+- Definite warm-up or busy responses can be retried after readiness. For an ambiguous simulation response, use [saved-result recovery](phase3.md#recovering-a-saved-run). The proxy aborts the upstream request on disconnect.
 
 ## Persistent Worker Rollout
 
