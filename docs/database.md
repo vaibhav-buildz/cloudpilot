@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS idx_simulation_runs_client_created_at
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | Primary Key, `gen_random_uuid()` | Unique identifier for the simulation run. |
 | `created_at` | `TIMESTAMPTZ` | Not Null, Default `now()` | Timestamp when the run was initiated and recorded. |
-| `client_id` | `TEXT` | Not Null | Cryptographic SHA-256 hash prefix of the client API key. |
+| `client_id` | `TEXT` | Not Null | Scope derived from the verified bridge key and visitor UUID for hosted browser requests. Direct clients without a visitor header use a key-only scope. |
 | `source` | `TEXT` | Check `('simulated', 'csv')` | Workload source category. |
 | `params` | `JSONB` | Not Null | Run parameters (seed, services, steps, target violation). |
 | `status` | `TEXT` | Check `('ok', 'error')` | Simulation completion state. |
@@ -48,14 +48,14 @@ To uphold privacy and data minimization standards:
 
 ### What Is Stored
 - Unique run UUIDs and creation timestamps.
-- One-way cryptographic hash of the client's API key (`client_id`).
+- One-way scope identifier derived from the verified bridge key and, when present, the visitor UUID.
 - High-level simulation parameters (e.g. `seed`, `n_services`, `n_steps`, `target_violation`).
 - High-level CSV dimensions (e.g. `n_services`, `n_steps`, `target_violation`).
-- Aggregate allocation performance metrics (savings, violations, margins, bootstrap estimates).
+- Aggregate allocation performance metrics and bounded chart traces. Traces can contain sampled numeric demand and allocation values derived from an uploaded dataset.
 - Execution timing telemetry (`duration_ms`).
 
 ### What Is NOT Stored
-- **Uploaded CSV contents**: Raw time series, demand values, or file bodies are **never** stored in the database.
+- **Uploaded CSV files**: File bodies and complete input datasets are excluded. Saved chart traces can still contain sampled values, so use synthetic or nonsensitive workloads on the public host.
 - **Uploaded file names**: Original client file paths or names are discarded immediately upon parsing.
 - **API Keys / Secrets**: Plaintext API keys and secrets are **never** persisted.
 - **Client IP addresses**: Client network locations are excluded from the database table.
@@ -88,7 +88,7 @@ REVOKE ALL ON TABLE public.simulation_runs FROM anon, authenticated;
 1. Log in to the [Supabase Dashboard](https://supabase.com/dashboard) and select your project.
 2. In the left-hand navigation menu, click **SQL Editor**.
 3. Click **+ New query**.
-4. Open [supabase/migrations/0001_simulation_runs.sql](file:///d:/GitHuh/cloudpilot/supabase/migrations/0001_simulation_runs.sql), copy its entire content, and paste it into the SQL Editor.
+4. Open [supabase/migrations/0001_simulation_runs.sql](../supabase/migrations/0001_simulation_runs.sql), copy its entire content, and paste it into the SQL Editor.
 5. Click **Run** (or press `Ctrl+Enter` / `Cmd+Enter`).
 6. Navigate to **Table Editor** > `simulation_runs` to verify that the table, index, and RLS settings have applied successfully.
 

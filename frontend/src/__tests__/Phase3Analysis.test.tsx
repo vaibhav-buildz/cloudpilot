@@ -51,6 +51,26 @@ const run = (index: number, result: SavedRun["result"] = cpu): SavedRun => ({
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Phase 3 exploratory analysis", () => {
+  it("reports invalid CPU CSV structure and the maximum observations per service", () => {
+    const limits = {
+      max_services: 4, max_steps: 482, max_csv_bytes: 5 * 1024 * 1024,
+      timeout_seconds: 42, history_limit: 50,
+    };
+    const valid = sampleDataset("cpu-only", limits)!;
+    const extendedService = valid + "service-1,0482,1";
+    expect(previewDataset(extendedService, "cpu-only", limits).problems)
+      .toContainEqual(expect.stringMatching(/482 steps/));
+    const duplicates = "service_id,timestamp,cpu_demand, CPU_DEMAND\nx,0,1,1";
+    expect(previewDataset(duplicates, "cpu-only", limits).problems)
+      .toContain("CSV requires unique column names.");
+    const invalid = "service_id,timestamp,cpu_demand\nx,0,1e200\nx,1,1,extra";
+    expect(previewDataset(invalid, "cpu-only", limits).problems).toEqual(expect.arrayContaining([
+      expect.stringMatching(/malformed cells/), expect.stringMatching(/invalid demand/),
+    ]));
+    expect(() => previewDataset(Array(129).fill("column").join(","), "cpu-only", limits))
+      .toThrow(/128 columns/);
+  });
+
   it("loads full details for selected visitor records and switches the chart partition", async () => {
     const first = run(1);
     const second = run(2, extended);

@@ -257,7 +257,8 @@ svg.lucide {
   background: var(--surface-raised);
 }
 .workspace-nav {
-  gap: 1.6rem;
+  flex-wrap: wrap;
+  column-gap: 1.6rem;
 }
 .workspace-link {
   position: relative;
