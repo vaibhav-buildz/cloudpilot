@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.workload_limits import (
@@ -52,7 +52,10 @@ class Settings(BaseSettings):
     )
     SIM_EXTENDED_MAX_STEPS: int = Field(default=600, ge=MIN_WORKLOAD_STEPS, le=EXTENDED_MAX_STEPS)
 
-    # Optional Supabase integration for traces & persistence
+    DATABASE_BACKEND: Literal["supabase", "postgres"] = "supabase"
+    POSTGRES_DATABASE_URL: SecretStr | None = None
+    DATABASE_WRITES_PAUSED: bool = False
+    DATABASE_CUTOVER_KEY: SecretStr | None = Field(default=None, min_length=32)
     SUPABASE_URL: str | None = None
     SUPABASE_SERVICE_KEY: str | None = None
 
@@ -66,6 +69,13 @@ class Settings(BaseSettings):
             raise ValueError("Persistent simulation workers require SIM_MAX_CONCURRENT=1.")
         key = self.CLOUDPILOT_API_KEY.strip()
         origins = self.ALLOWED_ORIGIN.strip()
+        if self.DATABASE_BACKEND == "postgres" and (
+            not self.POSTGRES_DATABASE_URL
+            or not self.POSTGRES_DATABASE_URL.get_secret_value().startswith(
+                ("postgresql://", "postgres://")
+            )
+        ):
+            raise ValueError("PostgreSQL requires POSTGRES_DATABASE_URL.")
 
         if self.APP_ENV == "production":
             if not key or len(key) < 32:
@@ -77,11 +87,15 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Production requires ALLOWED_ORIGIN to be set and cannot contain wildcard '*'."
                 )
-            if not self.SUPABASE_URL or not self.SUPABASE_URL.strip().startswith("https://"):
+            if self.DATABASE_BACKEND == "supabase" and (
+                not self.SUPABASE_URL or not self.SUPABASE_URL.strip().startswith("https://")
+            ):
                 raise ValueError(
                     "Production requires SUPABASE_URL to be set with an https:// scheme."
                 )
-            if not self.SUPABASE_SERVICE_KEY or not self.SUPABASE_SERVICE_KEY.strip():
+            if self.DATABASE_BACKEND == "supabase" and (
+                not self.SUPABASE_SERVICE_KEY or not self.SUPABASE_SERVICE_KEY.strip()
+            ):
                 raise ValueError("Production requires SUPABASE_SERVICE_KEY to be set.")
         else:
             # In development, missing/short key is allowed only if DEV_AUTH_DISABLED is true

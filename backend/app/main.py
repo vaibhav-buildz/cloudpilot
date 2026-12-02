@@ -8,6 +8,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from hmac import compare_digest
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -157,6 +158,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             extra={"app_env": app_settings.APP_ENV},
         )
         try:
+            if hasattr(repo, "start"):
+                await repo.start()
             simulations.start()
             yield
         finally:
@@ -218,6 +221,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request_id = uuid.uuid4().hex
 
         try:
+            if (
+                app_settings.DATABASE_WRITES_PAUSED
+                and request.method in {"POST", "DELETE"}
+                and request.scope["path"].startswith("/api/")
+            ):
+                key = app_settings.DATABASE_CUTOVER_KEY
+                values = request.headers.getlist("X-CloudPilot-Cutover-Key")
+                if (
+                    key is None
+                    or len(values) != 1
+                    or not compare_digest(values[0].encode(), key.get_secret_value().encode())
+                ):
+                    raise HTTPException(503, "Simulation writes are temporarily paused.")
             # FastAPI parses form bodies before running route dependencies. Check
             # the bridge credential before consuming simulation bodies.
             if request.method == "POST" and request.scope["path"].rstrip("/") in {
