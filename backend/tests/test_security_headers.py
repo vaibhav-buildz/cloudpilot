@@ -89,3 +89,20 @@ def test_duplicate_authentication_headers_are_rejected(client: TestClient):
         "/api/ping", headers=[("X-API-Key", TEST_VALID_KEY), ("X-API-Key", "invalid")]
     )
     assert response.status_code == 401
+
+
+def test_cutover_pauses_public_mutations_and_keeps_bridge_authentication():
+    operator = "migration-test-" * 3
+    settings = Settings(
+        CLOUDPILOT_API_KEY=TEST_VALID_KEY,
+        DATABASE_WRITES_PAUSED=True,
+        DATABASE_CUTOVER_KEY=operator,
+    )
+    client = TestClient(create_app(settings))
+    api = {"X-API-Key": TEST_VALID_KEY}
+    override = {"X-CloudPilot-Cutover-Key": operator}
+    assert client.get("/api/runs", headers=api).status_code == 200
+    assert client.post("/api/simulate", json={}, headers=api).status_code == 503
+    assert client.delete("/api/runs/invalid", headers=api).status_code == 503
+    assert client.post("/api/simulate", json={}, headers=override).status_code == 401
+    assert client.delete("/api/runs/invalid", headers={**api, **override}).status_code == 422

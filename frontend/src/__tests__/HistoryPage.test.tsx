@@ -56,7 +56,7 @@ function savedEvaluation(mode: ExperimentMode, elapsed = 2): ExperimentResult {
 
 function renderHistory(path = "/history") {
   return render(
-    <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/history/:id?" element={<HistoryPage />} />
       </Routes>

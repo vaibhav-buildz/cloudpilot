@@ -423,6 +423,11 @@ class SupabaseRunRepository:
 
 def get_repository(settings: Settings) -> RunRepository:
     """Factory creating appropriate RunRepository based on application configuration."""
+    if settings.DATABASE_BACKEND == "postgres":
+        from app.db.postgres import PostgresRunRepository
+
+        assert settings.POSTGRES_DATABASE_URL is not None
+        return PostgresRunRepository(settings.POSTGRES_DATABASE_URL.get_secret_value())
     if settings.SUPABASE_URL and settings.SUPABASE_SERVICE_KEY:
         return SupabaseRunRepository(
             supabase_url=settings.SUPABASE_URL,
