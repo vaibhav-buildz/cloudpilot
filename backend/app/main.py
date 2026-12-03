@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from hmac import compare_digest
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
@@ -157,12 +158,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "CloudPilot control plane started",
             extra={"app_env": app_settings.APP_ENV},
         )
+        diagnostic = None
         try:
             if hasattr(repo, "start"):
                 await repo.start()
             simulations.start()
+            if (
+                app_settings.POSTGRES_DIAGNOSTICS
+                and app_settings.DATABASE_BACKEND == "supabase"
+                and app_settings.DATABASE_WRITES_PAUSED
+                and app_settings.POSTGRES_DATABASE_URL
+            ):
+                from app.db.postgres import diagnose_postgres
+
+                diagnostic = asyncio.create_task(
+                    diagnose_postgres(app_settings.POSTGRES_DATABASE_URL.get_secret_value())
+                )
             yield
         finally:
+            if diagnostic is not None:
+                diagnostic.cancel()
+                with suppress(asyncio.CancelledError):
+                    await diagnostic
             await simulations.aclose()
             if hasattr(repo, "aclose"):
                 await repo.aclose()

@@ -25,6 +25,8 @@ Neon transaction pooling is appropriate for this short-transaction workload. The
 
 Check readiness, authenticated and cross-visitor history readback, and synthetic and CSV save, recovery and deletion using disposable visitors. Verify the original Supabase REST adapter can serve as a rollback target before cutover. A working Supabase SQL pooler is insufficient to verify the original adapter, which connects through PostgREST.
 
+To diagnose a failed hosted readiness check during rollback, set `POSTGRES_DIAGNOSTICS=true` on Render while Supabase is active and writes are paused. Leave `POSTGRES_DATABASE_URL` set to the restricted pooled URL. The next startup runs one PostgreSQL pool and readiness probe in the background and logs connection stages, exception types and SQLSTATE when available. It uses the same verified TLS settings and RLS check as production readiness. Remove the diagnostic flag after collecting the logs.
+
 Reopen writes after acceptance. For rollback before Neon accepts user writes, set `DATABASE_BACKEND=supabase`, redeploy and verify readiness and visitor history. After Neon accepts writes, freeze writes first and reconcile inserts and deletions back to Supabase before switching. Keep both databases and backups available throughout.
 
 ## Migration rehearsal results
