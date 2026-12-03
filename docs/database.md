@@ -1,6 +1,6 @@
 # CloudPilot Database Architecture and Migration Guide
 
-This document specifies the persistence schema, security policies, and migration procedures for the CloudPilot control plane using Supabase Postgres via PostgREST.
+Production stores CloudPilot run history in Neon PostgreSQL. FastAPI on Render connects to Neon's pooled endpoint using the restricted runtime role. Vercel forwards authenticated requests to Render and holds no database credentials.
 
 ---
 
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS public.simulation_runs (
 
 -- Index for efficient client scoping and recency pagination
 CREATE INDEX IF NOT EXISTS idx_simulation_runs_client_created_at
-    ON public.simulation_runs (client_id, created_at DESC);
+    ON public.simulation_runs (client_id, created_at DESC, id DESC);
 ```
 
 ### Column Specifications
@@ -64,33 +64,30 @@ To uphold privacy and data minimization standards:
 
 ## 3. Row Level Security (RLS) & Access Model
 
-The migration explicitly applies Row Level Security:
+The [production schema](../backend/migrations/0001_simulation_runs.sql) enables row-level security, revokes table grants from `PUBLIC`, and applies the visitor scope to both row visibility and write checks:
 
 ```sql
 -- Enable Row Level Security (RLS)
 ALTER TABLE public.simulation_runs ENABLE ROW LEVEL SECURITY;
 
--- Revoke all permissions from anon and authenticated roles
-REVOKE ALL ON TABLE public.simulation_runs FROM anon, authenticated;
+REVOKE ALL ON TABLE public.simulation_runs FROM PUBLIC;
+
+CREATE POLICY visitor_scope ON public.simulation_runs
+USING (client_id = nullif(current_setting('cloudpilot.client_id', true), ''))
+WITH CHECK (client_id = nullif(current_setting('cloudpilot.client_id', true), ''));
 ```
 
 ### Security Rationale
-1. **Zero Public Access**: Supabase applications expose the `anon` and `authenticated` roles to web clients. Revoking all permissions on `public.simulation_runs` guarantees that even if client-side keys are compromised, unauthorized callers cannot query or manipulate simulation records.
-2. **Service Role Authentication**: The CloudPilot FastAPI backend authenticates exclusively using the Supabase `service_role` key. In Postgres, the service role bypasses RLS policies by default, granting the control plane full operational access.
-3. **Application-Layer Tenant Scoping**: All operations (`list_runs`, `get_run`, `delete_run`, `prune`) filter strictly by the verified `client_id`. A client cannot access or delete runs belonging to another client.
-4. **Automatic Retention Pruning**: To prevent unbounded growth, the backend automatically prunes historical runs beyond the latest 50 records per client after each successful simulation.
+1. The runtime role has `CONNECT`, schema `USAGE`, and table `SELECT`, `INSERT`, and `DELETE`. Keep ownership, administrative privileges, and `BYPASSRLS` outside that role.
+2. The adapter enforces `sslmode=verify-full` with a trusted CA bundle. Readiness verifies that the runtime role is subject to RLS and can query the history table.
+3. The adapter sets the verified visitor scope within each transaction. Run queries also filter on that scope. The transaction-local setting works with Neon transaction pooling, and automatic prepared statements are disabled.
+4. After a successful save, the backend prunes runs beyond the latest 50 per visitor. History lists metadata first and loads full results on demand.
 
 ---
 
-## 4. How to Apply the Migration
+## 4. Schema Setup and Rollback
 
-### Supabase SQL Editor
-1. Log in to the [Supabase Dashboard](https://supabase.com/dashboard) and select your project.
-2. In the left-hand navigation menu, click **SQL Editor**.
-3. Click **+ New query**.
-4. Open [supabase/migrations/0001_simulation_runs.sql](../supabase/migrations/0001_simulation_runs.sql), copy its entire content, and paste it into the SQL Editor.
-5. Click **Run** (or press `Ctrl+Enter` / `Cmd+Enter`).
-6. Navigate to **Table Editor** > `simulation_runs` to verify that the table, index, and RLS settings have applied successfully.
+Apply the PostgreSQL schema for a new Neon environment using a separate administration connection. Use the [Neon migration and rollback runbook](neon-migration.md) for source backup, migration verification and rollback. The original [Supabase schema migration](../supabase/migrations/0001_simulation_runs.sql) and PostgREST adapter are retained for recovery.
 
 ### Local Development Fallback
-In local development, if `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` are omitted, CloudPilot seamlessly falls back to `InMemoryRunRepository`. No local database installation is required for unit tests or standard development workflows.
+Local development can use `InMemoryRunRepository` with the default backend selection and no Supabase settings. To test Neon locally, explicitly set `DATABASE_BACKEND=postgres` and use a restricted development connection. No database installation is needed for unit tests.

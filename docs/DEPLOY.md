@@ -1,7 +1,7 @@
 # CloudPilot Deployment Guide
 
 This guide covers deploying CloudPilot across three services:
-- **Database**: Supabase Postgres (project ref `plpmitudxbrpxxfwedzg`)
+- **Database**: Neon PostgreSQL, accessed by Render through the pooled endpoint
 - **Backend**: FastAPI on Render (`render.yaml` Blueprint)
 - **Frontend & Serverless Proxy**: React + Vite + Vercel Function (`frontend/`)
 
@@ -26,8 +26,10 @@ All variable names match [backend/app/config.py](../backend/app/config.py) and [
 | `SIM_RF_JOBS`, `SIM_NATIVE_THREADS` | Render / Local | No | Random Forest jobs and BLAS/OpenMP threads per web worker (both default to `1`). |
 | `ENABLE_PRODUCTION_EXTENDED_SIMULATION` | Render | No | The existing production rollout uses `true`. New Blueprint deployments default to `false` pending hosted verification. |
 | `SIM_EXTENDED_MAX_SERVICES`, `SIM_EXTENDED_MAX_STEPS` | Render / Local | No | Hosted caps `3` and `482`. Local defaults are `4` and `600`, with opt-in through `ENABLE_EXTENDED_SIMULATION`. |
-| `SUPABASE_URL` | Render / Local | No | `https://<project-ref>.supabase.co` (HTTPS required in production). |
-| `SUPABASE_SERVICE_KEY` | Render / Local | Yes | Supabase service role / secret key for PostgREST. |
+| `DATABASE_BACKEND` | Render / Local | No | Set explicitly to `postgres` in production. The legacy `supabase` setting selects the rollback adapter. |
+| `POSTGRES_DATABASE_URL` | Render / Local | Yes | Restricted Neon runtime login's pooled URL. The backend enforces `sslmode=verify-full` with a CA bundle. |
+| `DATABASE_WRITES_PAUSED` | Render | No | Normally `false`. Set to `true` for cutover or rollback maintenance. |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | Render / Local | Yes (key only) | Legacy PostgREST adapter settings kept for rollback. |
 | `BACKEND_URL` | Vercel / Local | No | Render backend base URL (`https://...`), used server-side by proxy. |
 
 ---
@@ -37,18 +39,15 @@ All variable names match [backend/app/config.py](../backend/app/config.py) and [
 ### 1. Push Code to GitHub
 Push `main` to `vaibhav-buildz/cloudpilot` and confirm all CI jobs (Backend, Frontend, Gitleaks) are green.
 
-### 2. Verify Supabase Schema
-Confirm [supabase/migrations/0001_simulation_runs.sql](../supabase/migrations/0001_simulation_runs.sql) is applied on project `plpmitudxbrpxxfwedzg` with RLS enabled and `anon`/`authenticated` revoked. Keep `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` ready.
+### 2. Verify the Neon Schema and Runtime Role
+Apply [the PostgreSQL schema](../backend/migrations/0001_simulation_runs.sql) to a new Neon database using an administrative connection kept outside Render. Give the separate runtime login `CONNECT` on the database, `USAGE` on schema `public`, and `SELECT`, `INSERT`, and `DELETE` on `public.simulation_runs`. The runtime role must be subject to the table's RLS policy. Use the restricted role's pooled connection URL for Render. See the [database access model](database.md#3-row-level-security-rls--access-model).
 
 ### 3. Deploy Backend on Render (Blueprint)
 1. In the Render dashboard, choose **New + -> Blueprint** and connect `vaibhav-buildz/cloudpilot`.
 2. Render reads [render.yaml](../render.yaml) and creates `cloudpilot-backend` using `backend/Dockerfile`.
-3. Fill in the four `sync: false` variables:
-   - `CLOUDPILOT_API_KEY`: generate a random string of at least 32 characters.
-   - `SUPABASE_URL`: your Supabase project HTTPS URL.
-   - `SUPABASE_SERVICE_KEY`: your Supabase service/secret key.
-   - `ALLOWED_ORIGIN`: temporary placeholder (e.g. `https://placeholder.invalid`) until Vercel gives you the frontend URL.
-4. Wait for the first deploy to finish and copy the Render service URL (`https://<service>.onrender.com`).
+3. Configure `CLOUDPILOT_API_KEY` and `ALLOWED_ORIGIN`. On a new service, generate a random bridge key of at least 32 characters and use a placeholder origin such as `https://placeholder.invalid` until Vercel gives you the frontend URL. Keep the existing bridge key on a service with saved History to preserve visitor access.
+4. In **Environment**, explicitly set `DATABASE_BACKEND=postgres`, set `POSTGRES_DATABASE_URL` to the restricted pooled Neon URL, and leave `DATABASE_WRITES_PAUSED=false` for normal operation. The Blueprint lists the legacy Supabase variables for rollback. Keep existing rollback values in place.
+5. Wait for the deploy to finish and copy the Render service URL (`https://<service>.onrender.com`).
 
 ### 4. Deploy Frontend & Proxy on Vercel
 1. In the Vercel dashboard, import `vaibhav-buildz/cloudpilot`.
@@ -72,6 +71,10 @@ python scripts/smoke_csv.py
 ```
 
 All 6 checks (`health`, `ready`, `auth_required`, `proxy_simulate_and_readback`, `cors_preflight`, `simulation_caps`) must print `PASS`.
+
+### Database rollback
+
+The original Supabase project is retained in a paused state. To roll back after Neon has accepted public writes, freeze writes, resume the Supabase project, verify its PostgREST credentials, and reconcile Neon inserts and deletes before changing `DATABASE_BACKEND`. Keep the private backups available. Follow the [migration and rollback runbook](neon-migration.md#render-cutover) for the full procedure.
 
 ---
 

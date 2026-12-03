@@ -9,7 +9,7 @@ CloudPilot is a research application for comparing resource-allocation policies 
 - **History** lists results for the current guest session. Open full details, copy a configuration, rerun a synthetic experiment, export JSON or CSV, or delete a saved run. After an interrupted response, use the same browser session to check for a saved result.
 - **Compare, Efficiency and Sensitivity** use saved runs for partition-level comparison, resource and task metrics, bounded sequential sweeps and recommendations based on validation data.
 
-The browser sends same-origin requests to a Vercel proxy. The proxy keeps its backend key server-side and forwards a visitor scope to FastAPI on Render. A separate persistent worker runs the simulation. Supabase Postgres stores saved runs under that visitor scope. Guest History depends on the browser cookie.
+The browser sends same-origin requests to a Vercel proxy. The proxy keeps its backend key server-side and forwards a visitor scope to FastAPI on Render. A separate persistent worker runs the simulation. Production stores saved runs in Neon PostgreSQL through a restricted, pooled connection with verified TLS and row-level security. Guest History depends on the browser cookie.
 
 The hosted extended workload cap is **3 services × 482 intervals**. The hosted worker processes one simulation at a time, allows zero queued requests and enforces a **42-second** deadline. Larger extended experiments use the [offline protocol](docs/extended_protocol.md). See the [final audit](docs/final-audit.md) and [production security audit](docs/security-audit.md) for verification and known limitations.
 
@@ -73,4 +73,4 @@ npm run build
 - `GET /api/runs` returns paginated metadata. `GET /api/runs/{id}` returns full details, and `DELETE /api/runs/{id}` deletes a run in the current scope.
 - Simulation POSTs support an optional UUID4 `Idempotency-Key` and `X-CloudPilot-Response: receipt`. `GET /api/runs/recovery/{key}` retrieves a confirmed completion for the same visitor. See the [recovery contract](docs/phase3.md#recovering-a-saved-run).
 
-Direct Render `/api` routes require the bridge API key. Production disables public OpenAPI and interactive docs. See [deployment and rollback](docs/DEPLOY.md), the [database migration](docs/database.md) and [frontend documentation](frontend/README.md).
+Direct Render `/api` routes require the bridge API key. Production disables public OpenAPI and interactive docs. See the [deployment guide](docs/DEPLOY.md), [database architecture](docs/database.md), [Neon migration and rollback runbook](docs/neon-migration.md) and [frontend documentation](frontend/README.md).
