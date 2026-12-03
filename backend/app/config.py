@@ -54,6 +54,7 @@ class Settings(BaseSettings):
 
     DATABASE_BACKEND: Literal["supabase", "postgres"] = "supabase"
     POSTGRES_DATABASE_URL: SecretStr | None = None
+    POSTGRES_DIAGNOSTICS: bool = False
     DATABASE_WRITES_PAUSED: bool = False
     DATABASE_CUTOVER_KEY: SecretStr | None = Field(default=None, min_length=32)
     SUPABASE_URL: str | None = None

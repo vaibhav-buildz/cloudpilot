@@ -3,23 +3,73 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
+import re
 import uuid
 from contextlib import asynccontextmanager
+from time import monotonic
 from typing import Any
 
 import certifi
 import psycopg
+import psycopg_pool
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from app.db.repository import RUN_SUMMARY
 
+logger = logging.getLogger("cloudpilot.postgres")
+
+# libpq connection errors often have no SQLSTATE. Match known messages and log
+# fixed labels only, since raw driver errors can contain connection parameters.
+CONNECTION_FAILURES = (
+    ("invalid_connection_string", ("invalid connection option", "invalid uri", "invalid percent")),
+    ("dns", ("failed to resolve", "could not translate host name", "name resolution")),
+    ("tls", ("certificate", "ssl error", "ssl is not enabled", "ssl handshake")),
+    ("authentication", ("authentication failed", "channel binding", "no password supplied")),
+    (
+        "compute_unavailable",
+        ("endpoint is disabled", "compute is starting", "compute is suspended"),
+    ),
+    ("connect_timeout", ("timeout expired", "timed out", "connection timeout")),
+    ("network", ("connection refused", "network is unreachable", "connection reset")),
+)
+
+
+def _failure_details(exc: Exception) -> str:
+    sqlstate = getattr(exc, "sqlstate", None)
+    if not isinstance(sqlstate, str) or not re.fullmatch(r"[A-Z0-9]{5}", sqlstate):
+        sqlstate = "none"
+    message = str(exc).lower()
+    reason = next(
+        (reason for reason, patterns in CONNECTION_FAILURES if any(p in message for p in patterns)),
+        "unclassified",
+    )
+    return f"exception={type(exc).__name__} sqlstate={sqlstate} reason={reason}"
+
+
+class _DiagnosticConnection(psycopg.AsyncConnection):
+    @classmethod
+    async def connect(cls, conninfo="", **kwargs):
+        try:
+            return await super().connect(conninfo, **kwargs)
+        except Exception as exc:
+            # The pool logs the exception raised here on every failed attempt.
+            raise psycopg.OperationalError(_failure_details(exc)) from None
+
+
+class _RowSecurityInactive(RuntimeError):
+    pass
+
 
 class PostgresRunRepository:
     def __init__(self, dsn: str) -> None:
         self._pool = AsyncConnectionPool(
             dsn,
+            connection_class=_DiagnosticConnection,
             kwargs={
                 "sslmode": "verify-full",
                 "sslrootcert": certifi.where(),
@@ -47,7 +97,7 @@ class PostgresRunRepository:
                 (client_id,),
             )
             if not (await cursor.fetchone())["scoped"]:
-                raise RuntimeError("PostgreSQL runtime role must enforce row security")
+                raise _RowSecurityInactive("PostgreSQL runtime role must enforce row security")
             yield conn
 
     @staticmethod
@@ -144,5 +194,49 @@ class PostgresRunRepository:
             async with asyncio.timeout(2), self._session() as conn:
                 await conn.execute("SELECT id FROM public.simulation_runs LIMIT 1")
                 return True
-        except (psycopg.Error, RuntimeError, TimeoutError):
+        except (psycopg.Error, RuntimeError, TimeoutError) as exc:
+            logger.warning(
+                "PostgreSQL readiness failed: %s pool_available=%d",
+                _failure_details(exc),
+                self._pool.get_stats()["pool_available"],
+            )
             return False
+
+
+async def diagnose_postgres(dsn: str) -> None:
+    """Run the PostgreSQL readiness query without switching the active backend."""
+    logger.info(
+        "PostgreSQL diagnostics: psycopg=%s libpq=%d pool=%s ca_readable=%s "
+        "outer_whitespace=%s embedded_newline=%s uri_prefix=%s",
+        psycopg.__version__,
+        psycopg.pq.version(),
+        psycopg_pool.__version__,
+        os.access(certifi.where(), os.R_OK),
+        dsn != dsn.strip(),
+        "\n" in dsn or "\r" in dsn,
+        dsn.startswith(("postgresql://", "postgres://")),
+    )
+    try:
+        config = conninfo_to_dict(dsn)
+    except (psycopg.Error, ValueError) as exc:
+        logger.warning("PostgreSQL connection string parse failed: %s", _failure_details(exc))
+        return
+    logger.info(
+        "PostgreSQL connection string parsed: has_user=%s has_password=%s pooled_host=%s",
+        bool(config.get("user")),
+        bool(config.get("password")),
+        "-pooler." in config.get("host", ""),
+    )
+    repo = PostgresRunRepository(dsn)
+    try:
+        started = monotonic()
+        await repo.start()
+        await repo._pool.wait(timeout=12)
+        logger.info("PostgreSQL diagnostic pool warmed in %.3f seconds", monotonic() - started)
+        logger.info("PostgreSQL diagnostic readiness passed=%s", await repo.ping())
+    except (psycopg.Error, RuntimeError, TimeoutError) as exc:
+        logger.warning(
+            "PostgreSQL diagnostic pool initialization failed: %s", _failure_details(exc)
+        )
+    finally:
+        await repo.aclose()
