@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import psycopg
 import pytest
@@ -48,3 +48,30 @@ async def test_diagnostic_parse_error_contains_no_url(caplog):
     assert "bogus-secret" not in caplog.text
     assert "PRIVATE" not in caplog.text
     assert "SECRET" not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("can_delete", [True, False])
+async def test_diagnostics_require_all_runtime_grants(monkeypatch, can_delete):
+    connection = Mock()
+    connection.info.get_parameters.return_value = {"sslmode": "verify-full"}
+    cursor = Mock()
+    cursor.fetchone = AsyncMock(
+        return_value=dict(
+            db_connect=True,
+            schema_usage=True,
+            run_select=True,
+            run_insert=True,
+            run_delete=can_delete,
+        )
+    )
+    connection.execute = AsyncMock(return_value=cursor)
+
+    @asynccontextmanager
+    async def session(*, timeout):
+        yield connection
+
+    repo = PostgresRunRepository("postgresql://localhost/db")
+    monkeypatch.setattr(repo, "_session", session)
+
+    assert await repo.verify_runtime_grants() is can_delete
