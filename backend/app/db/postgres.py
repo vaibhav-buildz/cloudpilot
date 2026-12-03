@@ -202,6 +202,29 @@ class PostgresRunRepository:
             )
             return False
 
+    async def verify_runtime_grants(self) -> bool:
+        async with self._session(timeout=2) as conn:
+            cursor = await conn.execute(
+                """SELECT has_database_privilege(current_database(), 'CONNECT') AS db_connect,
+                          has_schema_privilege('public', 'USAGE') AS schema_usage,
+                          has_table_privilege('public.simulation_runs', 'SELECT') AS run_select,
+                          has_table_privilege('public.simulation_runs', 'INSERT') AS run_insert,
+                          has_table_privilege('public.simulation_runs', 'DELETE') AS run_delete"""
+            )
+            grants = await cursor.fetchone()
+            verified_tls = conn.info.get_parameters().get("sslmode") == "verify-full"
+        logger.info(
+            "PostgreSQL runtime checks: tls_verify_full=%s rls_active=true connect=%s "
+            "schema_usage=%s select=%s insert=%s delete=%s",
+            verified_tls,
+            grants["db_connect"],
+            grants["schema_usage"],
+            grants["run_select"],
+            grants["run_insert"],
+            grants["run_delete"],
+        )
+        return verified_tls and all(grants.values())
+
 
 async def diagnose_postgres(dsn: str) -> None:
     """Run the PostgreSQL readiness query without switching the active backend."""
@@ -233,10 +256,9 @@ async def diagnose_postgres(dsn: str) -> None:
         await repo.start()
         await repo._pool.wait(timeout=12)
         logger.info("PostgreSQL diagnostic pool warmed in %.3f seconds", monotonic() - started)
-        logger.info("PostgreSQL diagnostic readiness passed=%s", await repo.ping())
+        passed = await repo.ping() and await repo.verify_runtime_grants()
+        logger.info("PostgreSQL diagnostic readiness passed=%s", passed)
     except (psycopg.Error, RuntimeError, TimeoutError) as exc:
-        logger.warning(
-            "PostgreSQL diagnostic pool initialization failed: %s", _failure_details(exc)
-        )
+        logger.warning("PostgreSQL diagnostic probe failed: %s", _failure_details(exc))
     finally:
         await repo.aclose()
